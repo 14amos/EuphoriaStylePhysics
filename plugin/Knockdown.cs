@@ -80,6 +80,7 @@ internal static partial class Knockdown
         public int HeldN;
         public bool Paused;
         public int Refused;   // AI trigger presses blocked while down
+        public int ReloadsRefused;
         public int HoldLogs;  // 2026-11-08 (user: "they sit like this and are unable to shoot"; log: 3 sitting, 0 bursts): why it holds fire
         // 2026-11-10: how the gun's root sat on its parent before we moved it (see SettleWeapon)
         // 2026-11-10 (log: "held back 5-66 times" in a 0.45 s blend): the hold is for a body still on the ground while EFT goes prone. A
@@ -145,6 +146,17 @@ internal static partial class Knockdown
     // 0.16.0 (user: they "continue to shoot at me while their head is buried in the ground"): sitting no longer lets the AI's
     // own trigger through (it fired wherever the slumped gun pointed); only SitFire's aimed bursts pass (OwnPress).
     internal static bool OwnPress;
+    // 2026-11-15 (user: "floating guns while knocked down and they reload"): the bot's weapon code keeps running while it is down, so one
+    // whose magazine ran dry reloaded on the ground, with the reload animation on arms that are a ragdoll. Refused until it is handed
+    // back. Not for a bot that fights from EFT's own prone (BrainHeld): it has its own arms and has to be able to reload there.
+    internal static bool BlocksReload(Player p)
+    {
+        if (p == null || States.Count == 0 || !Plugin.DownedBrainOn.Value || !BrainHeld(p) || !States.TryGetValue(p, out var s)) return false;
+        if (++s.ReloadsRefused == 1 || Plugin.VerboseLog.Value)
+            Plugin.Log.LogInfo($"[EuphoriaStylePhysics] {p.Profile?.Nickname}: reload held off while down ({s.Phase})");
+        return true;
+    }
+
     internal static bool BlocksFire(Player p)
     {
         if (p == null || OwnPress || !States.TryGetValue(p, out var s) || s.Phase == Phase.Downed || Time.time < s.MisfireUntil) return false;

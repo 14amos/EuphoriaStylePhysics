@@ -105,6 +105,7 @@ public sealed class Plugin : BaseUnityPlugin
     internal static ConfigEntry<float> WalkPushScale;
     internal static ConfigEntry<float> CorpseWakeDistance;
     internal static ConfigEntry<int> CorpseWakeMax;
+    internal static ConfigEntry<float> CorpseLifetime;
     internal static ConfigEntry<bool> SmoothCollisions, SearchThroughFloor;
     internal static ConfigEntry<float> KnockdownImpact;
     internal static ConfigEntry<float> KnockdownChance;
@@ -323,9 +324,12 @@ public sealed class Plugin : BaseUnityPlugin
             new ConfigDescription("Cap on corpses kept or made physical near you (performance).", new AcceptableValueRange<int>(1, 40)));
         // 0.20.0 (user: "i dont want frozen ragdolls at all if possible")
         CorpseNeverFreeze = Config.Bind(c, "Never freeze corpses", false,
-            "Every corpse stays a ragdoll for the whole raid, however far away (distance and cap above ignored). A settled body "
+            "Every corpse stays a ragdoll until \"Corpse time limit (s)\" is up, however far away (distance and cap above ignored). A settled body "
             + "sleeps in the physics engine and costs little until something touches it; raids with very many bodies use more "
             + "memory and physics time. Needs Corpses stay physical near you.");
+        CorpseLifetime = Config.Bind(c, "Corpse time limit (s)", 300f,
+            new ConfigDescription("This long after a death the corpse is frozen for good and costs no more physics (still lootable). Also applies with "
+            + "\"Never freeze corpses\" on. Helps in raids with very many bodies. 0 = no limit.", new AcceptableValueRange<float>(0f, 1800f)));
         // 2026-11-05 (Discord: floppy necks, knees bending the wrong way when bodies are kicked around; see JointGuard)
         HandsOutOfBody = Config.Bind(c, "Hands stay out of the body", true, new ConfigDescription("Only with the EuphoriaV2 preset: keeps a dying body's or corpse's hands, forearms, knees, shins and feet outside its own torso. Hands and feet have no collision of their own in EFT.", null, new ConfigurationManagerAttributes { Browsable = false }));
         KneeGuard = Config.Bind(c, "Knees never bend backward", true, new ConfigDescription("Stops a dying body's or corpse's knee from opening past straight (EFT's corpse joints allow it, so kicked or "
@@ -533,6 +537,8 @@ public sealed class Plugin : BaseUnityPlugin
                 prefix: new HarmonyMethod(typeof(Plugin), nameof(SteeringPrefix)));
             h.Patch(AccessTools.PropertySetter(typeof(MovementContext), nameof(MovementContext.IsInPronePose)),
                 prefix: new HarmonyMethod(typeof(Plugin), nameof(PronePrefix)));
+            try { PatchReloadGate(h); }
+            catch (Exception e) { Log.LogWarning($"[EuphoriaStylePhysics] reload gate not added: {e.Message}"); }
             h.Patch(AccessTools.Method(typeof(ExplosionSharedMethods), nameof(ExplosionSharedMethods.Explosion)),
                 prefix: new HarmonyMethod(typeof(Plugin), nameof(ExplosionPrefix)));
             // 0.16.2 (user: "cant search this guy"): log every step of a body search by the local player
@@ -1582,6 +1588,43 @@ public sealed class Plugin : BaseUnityPlugin
     private static void PronePrefix(Player ____player, ref bool value)
     {
         if (!value && Knockdown.KeepsProne(____player)) value = true;
+    }
+
+    // 2026-11-15: FirearmController.CanStartReload, and every override of it (EFT's own player controller, Fika's), says no while down
+    private static void PatchReloadGate(Harmony h)
+    {
+        var post = new HarmonyMethod(typeof(Plugin), nameof(ReloadGatePostfix));
+        int n = 0;
+        foreach (var asm in AppDomain.CurrentDomain.GetAssemblies())
+        {
+            Type[] types;
+            try { types = asm.GetTypes(); } catch (System.Reflection.ReflectionTypeLoadException e) { types = e.Types; } catch { continue; }
+            foreach (var t in types)
+            {
+                if (t == null || !typeof(Player.FirearmController).IsAssignableFrom(t)) continue;
+                var m = AccessTools.DeclaredMethod(t, nameof(Player.FirearmController.CanStartReload), Type.EmptyTypes);
+                if (m == null || m.IsAbstract) continue;
+                try { h.Patch(m, postfix: post); n++; }
+                catch (Exception e) { Log.LogWarning($"[EuphoriaStylePhysics] reload gate on {t.Name}: {e.Message}"); }
+            }
+        }
+        // EFT's own BotReload.TryReload, told no with no magazine found (a shotgun or bolt gun loads rounds, not magazines), takes it
+        // as "no ammo for this gun" and switches weapons. While down it simply waits.
+        var tr = AccessTools.Method(typeof(BotReload), nameof(BotReload.TryReload), Type.EmptyTypes);
+        if (tr != null) h.Patch(tr, prefix: new HarmonyMethod(typeof(Plugin), nameof(BotTryReloadPrefix)));
+        Log.LogInfo($"[EuphoriaStylePhysics] knocked-down bots: {n} reload check(s) guarded{(tr == null ? ", BotReload.TryReload not found" : "")}");
+    }
+
+    private static bool BotTryReloadPrefix(BotReload __instance, ref bool __result)
+    {
+        if (Knockdown.Count == 0 || !Knockdown.BlocksReload(__instance?._owner?.GetPlayer)) return true;
+        __result = false;
+        return false;
+    }
+
+    private static void ReloadGatePostfix(Player.FirearmController __instance, ref bool __result)
+    {
+        if (__result && Knockdown.Count != 0 && __instance != null && Knockdown.BlocksReload(__instance._player)) __result = false;
     }
 
     private static void TriggerPrefix(Player.FirearmController __instance, ref bool pressed)

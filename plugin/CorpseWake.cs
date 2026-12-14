@@ -28,6 +28,8 @@ internal static class CorpseWake
         // "some of its joints are already gone"): each body part's place on its parent bone, to put a loose part back
         public readonly Dictionary<Transform, (Vector3 pos, Quaternion rot)> Rest = new Dictionary<Transform, (Vector3, Quaternion)>();
         public int Pinned;
+        public float BornAt;       // when it died, or when another mod last let go of it
+        public bool Expired;       // past the time limit: frozen for good, never woken or rebuilt by us again
     }
 
     private static readonly List<Entry> Corpses = new List<Entry>();
@@ -72,7 +74,7 @@ internal static class CorpseWake
     internal static void Track(Corpse corpse, string name)
     {
         if (corpse == null || corpse.Ragdoll == null || ByCorpse.ContainsKey(corpse)) return;
-        var e = new Entry { Corpse = corpse, Name = name };
+        var e = new Entry { Corpse = corpse, Name = name, BornAt = Time.time };
         if (corpse.Ragdoll._rigidbodySpawners != null)
             foreach (var sp in corpse.Ragdoll._rigidbodySpawners)
                 if (sp != null) e.Rest[sp.transform] = (sp.transform.localPosition, sp.transform.localRotation);
@@ -134,6 +136,8 @@ internal static class CorpseWake
         e.WokenByUs = false;
         e.Near = false;
         e.Pelvis = null;   // a carried or rebuilt body has new parts: find the pelvis again
+        e.BornAt = Time.time;   // carried and put down: the time limit starts over, or it would freeze where it was let go, in the air
+        e.Expired = false;
     }
     private static readonly Dictionary<Rigidbody, Corpse> CorpseOf = new Dictionary<Rigidbody, Corpse>();
 
@@ -161,8 +165,12 @@ internal static class CorpseWake
                 }
                 if (CorpseLeases.IsLeased(e.Corpse)) { e.Near = false; continue; }   // another mod has it (CorpseLeaseV1)
                 try { PinLoose(e); } catch (Exception ex) { if (_pinErrors++ < 5) Plugin.Log.LogWarning($"[EuphoriaStylePhysics] loose part check on {e.Name} failed: {ex.Message}"); }
-                if (e.Failed) continue;
-                try { TickOne(e, on, always, r, at); }
+                if (e.Failed || e.Expired) continue;
+                try
+                {
+                    if (on && PastLimit(e)) Expire(e);
+                    else TickOne(e, on, always, r, at);
+                }
                 catch (Exception ex)
                 {
                     // 0.20.1 (user log: EFT's RigidbodySpawner.Create threw on one corpse's rebuild every tick, and after 21 errors
@@ -179,6 +187,43 @@ internal static class CorpseWake
             _errors++;
             Plugin.Log.LogError($"[EuphoriaStylePhysics] corpse wake failed ({_errors}{(_errors > 20 ? ", off for this session" : "")}): {ex}");
         }
+    }
+
+    // 2026-12-13, from a community patch to 0.21.1 (its "Corpse physics lifetime"): raids with very many bodies keep paying for corpses
+    // near you for as long as you stay there. After the limit a corpse is frozen for good, "Never freeze corpses" or not.
+    // Not while our dying motion drives it, and a body still moving gets up to 15 s more to come to rest first.
+    private const float LimitGrace = 15f;
+    private static int _expired;
+
+    private static bool PastLimit(Entry e)
+    {
+        float limit = Plugin.CorpseLifetime.Value;
+        if (limit <= 0f) return false;
+        float over = Time.time - e.BornAt - limit;
+        if (over < 0f || e.Corpse.GetComponent<DeathMotion>() != null) return false;
+        return over >= LimitGrace || !Moving(e.Corpse.Ragdoll);
+    }
+
+    private static bool Moving(CorpseRagdoll rag)
+    {
+        if (rag._rigidbodySpawners == null) return false;
+        foreach (var s in rag._rigidbodySpawners)
+        {
+            var rb = s != null ? s.Rigidbody : null;
+            if (rb != null && !rb.isKinematic && rb.velocity.sqrMagnitude > 0.09f) return true;   // 0.3 m/s
+        }
+        return false;
+    }
+
+    // Near and WokenByUs off: the still check is EFT's own again, so its cycle finishes and cleans the corpse up as usual
+    private static void Expire(Entry e)
+    {
+        e.Expired = true;
+        e.Near = false;
+        e.WokenByUs = false;
+        FreezeAll(e.Corpse.Ragdoll);
+        if (++_expired <= 5 || Plugin.VerboseLog.Value)
+            Plugin.Log.LogInfo($"[EuphoriaStylePhysics] corpse of {e.Name} frozen for good after {Time.time - e.BornAt:F0} s (time limit; {_expired} so far)");
     }
 
     private static void TickOne(Entry e, bool on, bool always, float r, Vector3 at)

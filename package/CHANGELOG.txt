@@ -1,0 +1,40 @@
+Euphoria Style Physics 0.22.0 - changes since 0.21.1
+
+NEW
+  - Knockdowns get up on their own limbs: push up from the front, sit up and kneel up from the back,
+    a hand on the ground or on something nearby; no turning over first.
+  - Light hits give a quick stumble instead of a full knockdown ("Light hit: quick stumble under").
+  - "Get-up speed" setting. "Getting up time" is gone.
+  - Some clean headshots drop at once, silent. EFT's own ragdoll is not used for them.
+  - A new death: lies hurt, tries to get up, fails.
+  - A stumbling body turns toward stairs or a drop next to it.
+  - Downed bots do not heal, use stims, throw grenades, jump or reload; with BigBrain they also stop moving.
+  - Damage adds up over a few seconds for a knockdown ("Damage adds up over").
+  - Time on the ground can be set up to 60 / 120 s. "Stay down with a bad leg" is removed.
+  - "Corpse time limit (s)" (5. Corpses, 300): this long after a death the corpse is frozen for good and costs no
+    more physics. It can still be looted. Also applies with "Never freeze corpses" on. 0 = no limit.
+
+BETTER
+  - Steps while stumbling: knee lifts, no more both feet planted.
+  - The wound hand no longer flops; the head no longer dangles while knocked down.
+  - Limbs keep out of each other and out of the trunk more often; bodies keep off the ground.
+  - The gun stays in the hand through the fall and the hand-back.
+  - Head gear and face covers follow flinches and knockdowns.
+  - The movement capsule follows a knocked-down bot.
+  - Blend back into the game's pose is shorter and does not hop.
+
+FIXED
+  - Knocked-down bots reloading on the ground, with the gun floating away from them.
+  - Stretched corpses: arms and legs that lost their joint are put back on their bones and frozen.
+  - A corpse's arm left swinging for a minute now comes to rest in a second or two.
+  - Bodies thrown to the roof or across the room.
+  - Bots falling through the floor at get-up.
+  - Jump sound right before getting up.
+
+RUPTURE
+  - With Rupture installed and its "Localized Ragdoll Physics" on (its default), corpses are left to Rupture, so
+    bodies no longer stretch: no dying motion, corpse wake, walk push or weapon drop on bodies. Flinch, stagger and
+    knockdown on living bots stay on. Setting: [Compatibility] "Leave corpses to Rupture" (on).
+
+SETTINGS
+  - Motion clip settings, the old "fix" switches and most chance settings are no longer shown.
