@@ -284,6 +284,10 @@ internal static partial class Knockdown
     // Plugin.Update: start pending knockdowns, walk the getting-up phases.
     internal static void Tick()
     {
+        // first: below, nothing runs while no bot is down, and the last one to get up was only looked at when the next one went down
+        // (raid logs: "3 s after getting up" lines up to two minutes late)
+        WatchAfterUp();
+        StepWakeUp();
         if (Pending.Count > 0)
         {
             var list = Pending.ToArray();
@@ -325,7 +329,6 @@ internal static partial class Knockdown
             try { StepGetUp(s, Time.deltaTime); }
             catch (Exception e) { Drop.Add(kv.Key); Plugin.Log.LogError($"[EuphoriaStylePhysics] getting up failed: {e}"); }
         }
-        WatchAfterUp();
         foreach (var p in Drop)
             if (States.TryGetValue(p, out var s) && (s.Phase == Phase.Standing || s.Phase == Phase.Blend || s.Phase == Phase.Clip || s.Player == null))
             {
@@ -340,6 +343,7 @@ internal static partial class Knockdown
                 if (s.Player != null && !s.Remote)
                 {
                     ResyncMover(s.Player);
+                    WakeUp(s.Player);
                     Watch.Add(new AfterUp { P = s.Player, Name = s.Player.Profile?.Nickname, At = Time.time, Pos = s.Player.Position, Rot = s.Player.Rotation });
                 }
                 if (s.Player == null) Abandon(s);   // despawned mid-knockdown: undo the world switch and the rest

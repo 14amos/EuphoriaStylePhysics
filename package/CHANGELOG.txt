@@ -24,7 +24,9 @@ BETTER
   - Blend back into the game's pose is shorter and does not hop.
 
 FIXED
-  - Knocked-down bots reloading on the ground, with the gun floating away from them.
+  - Bots that got back up and then just stood there: they no longer start a reload on the ground, and a reload, heal or
+    throw the knockdown cut off no longer keeps them from fighting. If you still see one, please send LogOutput.log: it
+    now says what such a bot is stuck on.
   - Stretched corpses: arms and legs that lost their joint are put back on their bones and frozen.
   - A corpse's arm left swinging for a minute now comes to rest in a second or two.
   - Bodies thrown to the roof or across the room.
