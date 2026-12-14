@@ -21,7 +21,8 @@ namespace EuphoriaStylePhysics;
 // Project Real Limbs (Project Zomboid) by deewindler, https://www.youtube.com/@DwindleDwindle (CC BY-NC 4.0); none of its
 // code is used here (its Java solver has no Unity counterpart).
 [BepInDependency("com.fika.core", BepInDependency.DependencyFlags.SoftDependency)]
-[BepInPlugin("amos.euphoriastylephysics", "Euphoria Style Physics", "0.21.1")]
+[BepInDependency("xyz.drakia.bigbrain", BepInDependency.DependencyFlags.SoftDependency)]
+[BepInPlugin("amos.euphoriastylephysics", "Euphoria Style Physics", "0.22.0")]
 public sealed class Plugin : BaseUnityPlugin
 {
     internal static ManualLogSource Log;
@@ -29,7 +30,25 @@ public sealed class Plugin : BaseUnityPlugin
     internal static ConfigEntry<bool> Enabled;
     internal static ConfigEntry<bool> VerboseLog;
     internal static ConfigEntry<KeyboardShortcut> ToggleKey;
-    internal enum StylePreset { Custom, Euphoric }
+    // 2026-11-06 (user: "add a euphoria v2 preset ... whoever wants the original still has euphoria v1"): Euphoric is renamed
+    // EuphoriaV1 (an old "Euphoric" in the .cfg is carried over at start), EuphoriaV2 is new. Only V2 turns on DeathMotion.V2.cs.
+    // 2026-11-06 (user: "merge v1 and v2 ... make a new one and call it v3 for now"): V3 = V1's death types with v2's extras on top
+    // (buckle, snap and push, planted feet, grabbing, weaker legs per step, catch-fall arms, delayed leg give). V2 keeps the Physical model.
+    // (a V4, Physical body shots with V1's types for the rest, was tried and removed the same day: user "get rid of v4")
+    // 2026-11-08 (user: "rename it to v2 and remove original v2. make default hit flinch for v2 0.1"): V3 is now EuphoriaV2, the old
+    // V2 preset is gone. Its Physical death model can no longer be picked (its code stays, unused); a saved V3 or old V2 becomes this V2.
+    internal enum StylePreset { Custom, EuphoriaV1, EuphoriaV2 }
+    internal static bool EuphoriaV2 => Preset != null && Preset.Value == StylePreset.EuphoriaV2;
+    internal static bool V2Extras => EuphoriaV2;                 // the v2 behaviours on deaths
+    // 2026-11-10: under the v2 preset nothing is rolled for: outcomes follow from the hit (DeathMotion.Cause.cs)
+    // 2026-11-10 17:3x: OFF. One raid on it: 14 of 15 knockdowns the same quick stumble, six chest deaths within a tenth of a second of
+    // each other (user: "i can already tell this feels bad"; then: "just go back to that recommended state"). The rules in
+    // DeathMotion.Cause.cs stay; they need more to go on than the place and the damage before they are worth turning on.
+    internal static bool CauseOn => false;
+    internal static ConfigEntry<float> Toughness, Grit;
+    internal static bool PhysicalModel => false;                 // the old V2's Physical model: no preset uses it any more
+    internal static ConfigEntry<float> EuphoriaV2Strength;   // 2026-11-06
+    internal static ConfigEntry<bool> V2Grip, V2PlantFeet, V2People, V2GroundLife;   // 2026-11-06 (user: deaths look worse since the railing grip)
     internal static ConfigEntry<StylePreset> Preset;
     internal static ConfigEntry<bool> PresetApplied;
     internal static ConfigEntry<int> PresetRevision;
@@ -42,9 +61,14 @@ public sealed class Plugin : BaseUnityPlugin
     internal static ConfigEntry<float> DropDeadChance;
     internal static ConfigEntry<float> HeadshotLegsGoChance;
     internal static ConfigEntry<bool> HeadshotInstantDrop;
+    internal static ConfigEntry<float> HeadshotDropChance;
+    internal static ConfigEntry<float> V2StaggerShare, V2V1Share, V2PhysicalShare;
+    // 2026-11-10: the time of day on the lines that mark a knockdown, a death and a get-up, so they can be found in a recording
+    internal static string Clock => System.DateTime.Now.ToString("HH:mm:ss.f");
     internal static ConfigEntry<float> DyingTimeMin;
     internal static ConfigEntry<float> DyingTimeMax;
     internal static ConfigEntry<float> MuscleScale;
+    internal static ConfigEntry<bool> MuscleMathsV2, LimbsApart;
     internal static ConfigEntry<float> StumbleScale;
     internal static ConfigEntry<bool> HandOnWound;
     internal static ConfigEntry<bool> Stepping;
@@ -57,9 +81,10 @@ public sealed class Plugin : BaseUnityPlugin
     internal static ConfigEntry<float> WallReach;
     internal static ConfigEntry<int> MaxDying;
     internal static ConfigEntry<float> MaxDistance;
-    internal static ConfigEntry<bool> CorpseHits;
+    internal static ConfigEntry<bool> CorpseHits, FloorClips;
     internal static ConfigEntry<bool> BurstKeepsUp;
     internal static ConfigEntry<float> LieWoundedChance;
+    internal static ConfigEntry<bool> LieWoundedAfterBlast, LieWoundedAfterHeadshot;
     internal static ConfigEntry<bool> MeleeClutch;
     internal static ConfigEntry<float> CorpseHitScale;
 
@@ -74,16 +99,24 @@ public sealed class Plugin : BaseUnityPlugin
     internal static ConfigEntry<bool> BlastThrowWithRealTargets;
     internal static ConfigEntry<float> HoldUp;
     internal static ConfigEntry<bool> CorpseWakeOn, CorpseNeverFreeze, WalkPush;
+    internal static ConfigEntry<bool> KneeGuard;
+    internal static ConfigEntry<bool> HandsOutOfBody;   // 2026-11-08
+    internal static ConfigEntry<float> NeckLimit, NeckSteady;
     internal static ConfigEntry<float> WalkPushScale;
     internal static ConfigEntry<float> CorpseWakeDistance;
     internal static ConfigEntry<int> CorpseWakeMax;
     internal static ConfigEntry<bool> SmoothCollisions, SearchThroughFloor;
     internal static ConfigEntry<float> KnockdownImpact;
     internal static ConfigEntry<float> KnockdownChance;
+    internal static ConfigEntry<float> KnockdownFightChance;
+    internal static ConfigEntry<bool> PhysicalGetUp;
     internal static ConfigEntry<float> KnockdownCooldown;
     internal static ConfigEntry<float> KnockdownLieMin;
     internal static ConfigEntry<float> KnockdownLieMax;
     internal static ConfigEntry<float> KnockdownRiseTime;
+    internal static ConfigEntry<float> GetUpSpeed, KnockdownLightHit, KnockdownAddUp;
+    internal static ConfigEntry<bool> GetUpLimbs;
+    internal static ConfigEntry<float> DieTryingChance;
     internal static ConfigEntry<bool> KnockdownProneGetUp;
     internal static ConfigEntry<bool> KnockdownRollOver;
     internal static ConfigEntry<bool> KnockdownHoldStill;
@@ -105,9 +138,40 @@ public sealed class Plugin : BaseUnityPlugin
     internal static ConfigEntry<bool> ReachToShooter;
     internal static ConfigEntry<bool> FlinchHeadSnap;
     internal static ConfigEntry<bool> FlinchWhiplash;
+    internal static ConfigEntry<bool> FlinchGun;               // 2026-11-07
+    internal static ConfigEntry<bool> FlinchHeadGear;          // 2026-11-07
+    internal static ConfigEntry<bool> KnockdownClipGetUp;      // 2026-11-06
+    internal static ConfigEntry<float> KnockdownClipSpeed;
 
     // after every plugin's Awake: Smoothie may load after us (SmoothieCompat)
-    private void Start() => SmoothieCompat.Install();
+    private void Start()
+    {
+        SmoothieCompat.Install();
+        RuptureCompat.Install(Config);
+        // 2026-11-10: the downed brain layer, only with BigBrain there. Its code is EuphoriaStylePhysics.BigBrain.dll next to this one,
+        // loaded only here, exactly as the Fika code is (see Net): a BigBrain type inside this DLL would make Assembly.GetTypes()
+        // throw for everyone without BigBrain, which is what broke other mods in 0.17.0.
+        try
+        {
+            if (!BepInEx.Bootstrap.Chainloader.PluginInfos.ContainsKey("xyz.drakia.bigbrain"))
+                Log.LogInfo("[EuphoriaStylePhysics] BigBrain not installed: knocked-down bots keep their own decisions");
+            else
+            {
+                var path = System.IO.Path.Combine(System.IO.Path.GetDirectoryName(Info.Location), "EuphoriaStylePhysics.BigBrain.dll");
+                if (!System.IO.File.Exists(path)) Log.LogInfo("[EuphoriaStylePhysics] EuphoriaStylePhysics.BigBrain.dll not there: knocked-down bots keep their own decisions");
+                else
+                    System.Reflection.Assembly.LoadFrom(path).GetType("EuphoriaStylePhysics.DownedBrain", true)
+                        .GetMethod("Register", System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Public)
+                        .Invoke(null, null);
+            }
+        }
+        catch (System.Exception e)
+        {
+            Log.LogWarning($"[EuphoriaStylePhysics] downed brain layer not added: {(e is System.Reflection.TargetInvocationException t && t.InnerException != null ? t.InnerException.Message : e.Message)}");
+        }
+    }
+
+    internal static ConfigEntry<bool> DownedBrainOn;
 
     private void Awake()
     {
@@ -118,13 +182,60 @@ public sealed class Plugin : BaseUnityPlugin
         const string g = "1. General", d = "2. Dying", f = "3. Hit flinch", k = "4. Knockdowns", c = "5. Corpses";
         Enabled = Config.Bind(g, "Enabled", true, "Master switch.");
         VerboseLog = Config.Bind(g, "Verbose log", false, "More detail in the BepInEx log for every part of the mod: each flinch, corpse, knockdown and skipped death (deaths are always logged).");
-        Preset = Config.Bind(g, "Style preset", StylePreset.Euphoric,
-            "Euphoric: sets every value below for Euphoria-style bodies (consistent stagger, hand to the wound, knees give, "
-            + "every death on our physics, none left to EFT's own ragdoll, survivors flinch and keep fighting). The experimental gameplay part (knockdowns) stays off; "
-            + "turn it on yourself. Applied once when picked; change anything afterwards as you like. "
-            + "Custom: nothing is set for you.");
-        PresetApplied = Config.Bind(g, "Style preset applied", false, "Set by the mod once the preset's values have been written.");
-        PresetRevision = Config.Bind(g, "Style preset revision", 0, "Set by the mod: which revision of the preset's values was written (a newer one is written once).");
+        string oldPreset = SavedPresetName(Config.ConfigFilePath);   // read before the bind drops an old name
+        bool oldEuphoric = oldPreset.Equals("Euphoric", StringComparison.OrdinalIgnoreCase);
+        bool oldV3 = oldPreset.Equals("EuphoriaV3", StringComparison.OrdinalIgnoreCase);
+        Preset = Config.Bind(g, "Style preset", StylePreset.EuphoriaV2,   // 2026-11-08 (user: "make v2 the new default"): new installs only, a saved preset stays
+            "EuphoriaV1: the original Euphoria Style Physics. Sets every value below for Euphoria-style bodies (consistent stagger, hand "
+            + "to the wound, knees give, every death on our physics, none left to EFT's own ragdoll, survivors flinch and keep fighting). "
+            + "EuphoriaV2: V1's death types (stagger, slump, legs give, headshot ripple...) with more on top, modelled closer on "
+            + "Euphoria's own behaviours (as in GTA V and RDR2): the body buckles and is pushed and snapped by the round, its legs carry "
+            + "it and it steps to keep its balance, feet stay planted, it can grab a railing, its legs weaken with each step, falling "
+            + "bodies stiffen their arms, and flinches are lighter and snap back further. Only deaths and flinches change; knockdowns are the same. "
+            + "The experimental gameplay part (knockdowns) stays off in both; turn it on yourself. Applied once when picked; change "
+            + "anything afterwards as you like. Custom: your own settings. Picking V1 or V2 saves them first, picking Custom puts them back; "
+            + "nothing else is ever set for you (deaths use the V1 behaviours).");
+        if (oldEuphoric) Preset.Value = StylePreset.EuphoriaV1;   // no SettingChanged handler yet: nothing is rewritten
+        if (oldV3) Preset.Value = StylePreset.EuphoriaV2;         // the V3 preset is now called V2 (its revision check below writes the new values)
+        EuphoriaV2Strength = Config.Bind(g, "Euphoria v2 strength", 1f, new ConfigDescription(
+            "Only with the EuphoriaV2 preset: how hard the hit reaction is (the push on the upper body, the snap, the turn on an "
+            + "off-centre hit, the headshot snap). 1 = normal, 2-3 = exaggerated, 0 = none of those (the rest of v2 stays).",
+            new AcceptableValueRange<float>(0f, 3f)));
+        Toughness = Config.Bind(g, "Euphoria v2: toughness", 1f,
+            new ConfigDescription("How much it takes. Higher: a hit has to be harder to knock a bot down, to end its fight to stay up, to drop it limp from a headshot, "
+                + "and a dying body takes a hit as lighter than it was. 1 = as tuned.", new AcceptableValueRange<float>(0.5f, 2f), new ConfigurationManagerAttributes { Browsable = false }));
+        Grit = Config.Bind(g, "Euphoria v2: grit", 1f,
+            new ConfigDescription("How long a dying body holds itself up before its strength is gone. 1 = as tuned (about 1.4 s for a chest hit, 2.3 s for the stomach, "
+                + "shorter the harder the hit).", new AcceptableValueRange<float>(0.5f, 2f), new ConfigurationManagerAttributes { Browsable = false }));
+        V2PhysicalShare = Config.Bind(g, "Euphoria v2: physical deaths share", 1f,
+            new ConfigDescription("Share of deaths on the feet that use the physical model in place of a death type: the hit, the wound and its draining strength decide "
+                + "what the body does (it flings an arm, tries to stay up, reaches, goes). 1 = all, 0 = none (death types only, as since 8 November). "
+                + "TEST: never run together with today's changes.", new AcceptableValueRange<float>(0f, 1f), new ConfigurationManagerAttributes { Browsable = false }));
+        // 2026-11-10 21:2x (user: "can we add a stumble frequency setting maybe?"): this was the hidden "Euphoria v2: stumbling deaths
+        // share", held at 0.75 at startup. Shown now, under its own name (a new key: the old line in a .cfg is left behind).
+        V2StaggerShare = Config.Bind(d, "Stumble frequency", 0.75f,
+            new ConfigDescription("How often a bot shot dead on its feet stumbles off on catch steps before it falls (rounds to the chest, stomach or an arm). "
+                + "The rest clutch the wound and sink, or stagger only a step. 1 = always stumbles, 0 = never. Euphoria V2 preset only.", new AcceptableValueRange<float>(0f, 1f)));
+        V2V1Share = Config.Bind(g, "Euphoria v2: deaths the v1 way share", 0.1f,
+            new ConfigDescription("Share of deaths that play the Euphoria v1 way under the v2 preset: v1's hold-up and single catch step, none of v2's "
+                + "balance, snap, grab or planted feet. 0 = none.", new AcceptableValueRange<float>(0f, 1f), new ConfigurationManagerAttributes { Browsable = false }));
+        // 2026-11-10 16:3x: both were first written a few hours ago at 0.45 and 0.2; a config still on exactly those gets the new ones
+        if (Mathf.Approximately(V2StaggerShare.Value, 0.45f)) V2StaggerShare.Value = 0.6f;
+        if (Mathf.Approximately(V2V1Share.Value, 0.2f)) V2V1Share.Value = 0.1f;
+        V2GroundLife = Config.Bind(g, "Euphoria v2: life on the ground", true,
+            "Euphoria v2: a body lying hurt (dying or knocked down) shifts its weight, works its legs, drags itself along by a hand, jolts when a "
+            + "round hits it, and weakens over its time on the ground. Dying bodies lie hurt 4-8 s for it (was 2-5).");
+        V2People = Config.Bind(g, "Euphoria v2: bump into and grab people", true,
+            "Euphoria v2: a dying or knocked-down body does not pass through people or other falling bodies, and a dying body in arm's reach of "
+            + "someone may grab hold of them and, if it is a bot, drag them down with it (needs Knockdowns on; a human player is never pulled down).");
+        V2Grip = Config.Bind(g, "Euphoria v2: grab railings and edges", true,
+            "Only with the EuphoriaV2 preset: a staggering body reaches for a railing, ledge or table edge in reach, holds on and hangs "
+            + "there a moment before it falls. Off: it never grabs (a hand can still go flat on a wall, as in V1).");
+        V2PlantFeet = Config.Bind(g, "Euphoria v2: planted feet", true,
+            "Only with the EuphoriaV2 preset: a foot on the ground stays where it landed until it steps (no skating). Off: the feet are "
+            + "free, as in V1.");
+        PresetApplied = Config.Bind(g, "Style preset applied", false, new ConfigDescription("Set by the mod once the preset's values have been written.", null, new ConfigurationManagerAttributes { Browsable = false }));
+        PresetRevision = Config.Bind(g, "Style preset revision", 0, new ConfigDescription("Set by the mod: which revision of the preset's values was written (a newer one is written once).", null, new ConfigurationManagerAttributes { Browsable = false }));
 
         RealTimePhysics = Config.Bind(g, "Real-time ragdolls at low FPS", true,
             "EFT advances physics at most 0.03 s per frame, so below ~33 FPS every ragdoll falls in slow motion. While our bodies "
@@ -160,19 +271,30 @@ public sealed class Plugin : BaseUnityPlugin
                 + "(between their min and max). Chances (go down, misfire, stay down) are not changed by it.", new AcceptableValueRange<float>(0f, 1f),
                 new ConfigurationManagerAttributes { Order = 990 }));
         DropDeadChance = Config.Bind(d, "Drop dead chance", 0.25f,
-            new ConfigDescription("Share of the kills our dying would play that go limp on the spot instead (EFT's own ragdoll).", new AcceptableValueRange<float>(0f, 1f)));
+            new ConfigDescription("Share of the kills our dying would play that go limp on the spot instead (the mod's own ragdoll, with no muscles).", new AcceptableValueRange<float>(0f, 1f), new ConfigurationManagerAttributes { Browsable = false }));
         HeadshotLegsGoChance = Config.Bind(d, "Headshot: legs go at once", 0.25f,
             new ConfigDescription("Share of standing headshot kills whose legs give at once; the rest ripple: head snaps, upper body follows, legs last. "
                 + "Crouched or running headshots slump or tumble instead.",
-                new AcceptableValueRange<float>(0f, 1f)));
+                new AcceptableValueRange<float>(0f, 1f), new ConfigurationManagerAttributes { Browsable = false }));
+        HeadshotDropChance = Config.Bind(d, "Headshot: lights out chance", 0.35f,
+            new ConfigDescription("Share of bullet headshot kills that go limp on the spot: no steps, no hand on the wound, no twitches, no last words. "
+                + "The rest ripple or lose their legs (see above). The body stays the mod's own ragdoll either way.", new AcceptableValueRange<float>(0f, 1f), new ConfigurationManagerAttributes { Browsable = false }));
         HeadshotInstantDrop = Config.Bind(d, "Headshots drop instantly", false,
-            "On: every bullet headshot kill drops on the spot, limp (EFT's own ragdoll). Off: headshots ripple or the legs go (see above).");
+            "On: every bullet headshot kill goes limp on the spot (the same as lights out chance 1). Off: the chance above decides.");
         DyingTimeMin = Config.Bind(d, "Dying time min (s)", 0.6f,
             new ConfigDescription("Shortest time a body shot in the torso or a limb stays on its feet.", new AcceptableValueRange<float>(0.2f, 6f)));
         DyingTimeMax = Config.Bind(d, "Dying time max (s)", 1.6f,
             new ConfigDescription("Longest time a body shot in the torso or a limb stays on its feet.", new AcceptableValueRange<float>(0.2f, 8f)));
         MuscleScale = Config.Bind(d, "Muscle strength", 1f,
             new ConfigDescription("How firmly a dying body holds its pose (lower: floppier).", new AcceptableValueRange<float>(0f, 2f)));
+        // 2026-11-09: DeathMotion.Muscles.cs
+        LimbsApart = Config.Bind(d, "Limbs keep out of each other", true, new ConfigDescription("While a body is dying or knocked down, its arms and legs are kept out of each other (and, knocked down, out of its trunk) at "
+            + "the thickness you see, not the thinner hit shapes. Soft: a push that grows with how deep, so nothing buzzes.", null, new ConfigurationManagerAttributes { Browsable = false }));
+        MuscleMathsV2 = Config.Bind(d, "Muscle maths v2 (test)", false,
+            new ConfigDescription("Test. Works out each muscle from the limb's real weight about its joint, each axis on its own, and cannot "
+                + "overshoot at any frame rate: less twisting and buzzing in forearms and shins, and limbs hold their pose as firmly as "
+                + "intended, which is a good deal firmer than before. With this on, try Muscle strength around 0.3-0.5 for the old "
+                + "firmness. Dying bodies, knockdowns and the self-driven get-up."));
         // 0.17.2 (user: "still a little floaty when they die")
         HoldUp = Config.Bind(d, "Hold-up strength", 1f,
             new ConfigDescription("How much the dying body is held up against gravity while it is still on its feet (lower: heavier, "
@@ -184,7 +306,7 @@ public sealed class Plugin : BaseUnityPlugin
         Throes = Config.Bind(d, "Last twitches", 0.75f,
             new ConfigDescription("How hard a body on the ground twitches (0: never).", new AcceptableValueRange<float>(0f, 2f)));
         ThroesNoneChance = Config.Bind(d, "No twitch chance", 0.7f,
-            new ConfigDescription("Share of deaths with no twitches at all.", new AcceptableValueRange<float>(0f, 1f)));
+            new ConfigDescription("Share of deaths with no twitches at all.", new AcceptableValueRange<float>(0f, 1f), new ConfigurationManagerAttributes { Browsable = false }));
         // 0.20.0 (user: "we had a toggle for weapon being dropped during ragdoll"): as HollywoodFX does
         DropWeapon = Config.Bind(d, "Drop weapon on death", true,
             "A long gun's strap comes off and it falls from the body; a pistol, knife or grenade in the hand is hidden "
@@ -193,7 +315,7 @@ public sealed class Plugin : BaseUnityPlugin
             "On: grenades, mines, artillery and the like kill with EFT's own ragdoll. Off: the blast throw below.");
         BlastThrow = Config.Bind(d, "Blast throw", true,
             "A blast throws the body up and away (harder the closer it was): arms up to guard the head, legs tucked, a hard landing. "
-            + "Kills go limp after it; bots knocked down by a blast (4. Knockdowns) lie hurt and get up.");
+            + "Kills go limp after it unless \"Lying wounded after blasts\" is on; bots knocked down by a blast (4. Knockdowns) lie hurt and get up.");
         // 0.17.0 (user: works with RealTargets?): its "Blast injuries" throws grenade kills within 6 m too
         CorpseWakeDistance = Config.Bind(c, "Corpses stay physical within (m)", 12f,
             new ConfigDescription("How close a corpse has to be to you to stay or become a ragdoll again.", new AcceptableValueRange<float>(2f, 50f)));
@@ -204,6 +326,16 @@ public sealed class Plugin : BaseUnityPlugin
             "Every corpse stays a ragdoll for the whole raid, however far away (distance and cap above ignored). A settled body "
             + "sleeps in the physics engine and costs little until something touches it; raids with very many bodies use more "
             + "memory and physics time. Needs Corpses stay physical near you.");
+        // 2026-11-05 (Discord: floppy necks, knees bending the wrong way when bodies are kicked around; see JointGuard)
+        HandsOutOfBody = Config.Bind(c, "Hands stay out of the body", true, new ConfigDescription("Only with the EuphoriaV2 preset: keeps a dying body's or corpse's hands, forearms, knees, shins and feet outside its own torso. Hands and feet have no collision of their own in EFT.", null, new ConfigurationManagerAttributes { Browsable = false }));
+        KneeGuard = Config.Bind(c, "Knees never bend backward", true, new ConfigDescription("Stops a dying body's or corpse's knee from opening past straight (EFT's corpse joints allow it, so kicked or "
+            + "dragged bodies could fold their legs the wrong way). Visual, this PC only.", null, new ConfigurationManagerAttributes { Browsable = false }));
+        NeckLimit = Config.Bind(c, "Neck bend limit (deg)", 50f,
+            new ConfigDescription("How far the head can tip away from the chest on a dying body or corpse. EFT's own limit is much "
+                + "wider (floppy necks). 0 = EFT's limit only.", new AcceptableValueRange<float>(0f, 90f)));
+        NeckSteady = Config.Bind(c, "Neck stiffness", 1f,
+            new ConfigDescription("Damping on the head's swing (slows it, never holds a pose). 0 = loose as EFT has it, 1 = default, "
+                + "3 = stiff.", new AcceptableValueRange<float>(0f, 3f)));
         // 0.21.0 (user: "why dont bodies move when we run into them?")
         WalkPush = Config.Bind(c, "Walking pushes corpses", true,
             "Walking or running into a body pushes it the way you go (legs only, at up to your speed). Only bodies that are physical "
@@ -211,19 +343,18 @@ public sealed class Plugin : BaseUnityPlugin
         WalkPushScale = Config.Bind(c, "Walk push strength", 0.5f, new ConfigDescription(   // 2026-11-03 (user): default 0.5
             "How hard walking into a body pushes it (1 = at your speed).", new AcceptableValueRange<float>(0f, 2f)));
         // 0.17.4 (user clip: rolling down stairs jitters, then the body cannot be searched from above)
-        SmoothCollisions = Config.Bind(c, "Smooth body collisions", true,
-            "Bodies use continuous (speculative) collisions, more solver steps and a soft push-out from geometry, so they roll down "
-            + "stairs instead of sinking into the steps and popping out. Costs a little CPU while bodies move.");
-        SearchThroughFloor = Config.Bind(c, "Search bodies lying on stairs", true,
-            "A body resting on (or slightly in) a stair step or floor can still be searched from above. Only 25 cm of tolerance: "
-            + "walls still block.");
+        SmoothCollisions = Config.Bind(c, "Smooth body collisions", true, new ConfigDescription("Bodies use continuous (speculative) collisions, more solver steps and a soft push-out from geometry, so they roll down "
+            + "stairs instead of sinking into the steps and popping out. Costs a little CPU while bodies move.", null, new ConfigurationManagerAttributes { Browsable = false }));
+        SearchThroughFloor = Config.Bind(c, "Search bodies lying on stairs", true, new ConfigDescription("A body resting on (or slightly in) a stair step or floor can still be searched from above. Only 25 cm of tolerance: "
+            + "walls still block.", null, new ConfigurationManagerAttributes { Browsable = false }));
         BlastThrowWithRealTargets = Config.Bind(d, "Blast throw with RealTargets", false,
             "Only matters with RealTargets installed and its Impacts > Blast injuries on: it already throws grenade kills within 6 m. "
             + "Off: our throw is skipped for those bodies (arms up and the landing stay), so they are not thrown twice. On: both throw.");
         BlastThrowScale = Config.Bind(d, "Blast throw strength", 1f, new ConfigDescription("", new AcceptableValueRange<float>(0f, 3f)));
         RunTumble = Config.Bind(d, "Running deaths tumble", true, "A body killed at a run keeps its run, pitches forward and goes down.");
         GroundBrace = Config.Bind(d, "Arms out when falling", true, "A body falling forward puts its arms out to catch the fall (most of the time).");
-        WallBrace = Config.Bind(d, "Hand on walls", true, "A dying body next to a wall puts a hand on it, leans on it and slides down it.");
+        WallBrace = Config.Bind(d, "Hand on walls", true, "Euphoria v1 and Custom only: a dying body next to a wall puts a hand on it, leans on it and slides down it. "
+            + "Euphoria v2 never does this (it grabs railings and edges instead), whatever is set here.");
         // 0.16.0 (user: "there hasnt really been any environment touching"): walls further away count, and the body goes to them
         WallReach = Config.Bind(d, "Wall reach (m)", 1.4f,
             new ConfigDescription("How far a wall (or the top of a crate, table, low cover) may be for a dying body to stagger to it and put a hand on it.",
@@ -235,10 +366,21 @@ public sealed class Plugin : BaseUnityPlugin
         CorpseHits = Config.Bind(d, "Rounds push dying bodies", true,
             "Our own push: a round into a body that is dying or still falling pushes the part it hits. Left to RealTargets when its "
             + "Impacts push corpses (so a body is not pushed twice). Either way a dying body gives way to the hit for a moment.");
+        // 0.20.0 (user: "lets try the floor clips"): MotionBricks clips made from EFT's own poses, lying wounded
+        // 2026-11-06 (user: "get rid of the motion clips"): no clips are loaded any more; the switch stays bound (hidden) so old
+        // .cfg lines are not reported, and is off
+        FloorClips = Config.Bind(d, "Floor clips", false, new ConfigDescription("Removed (motion clips are no longer used).", null,
+            new ConfigurationManagerAttributes { Browsable = false }));
+        FloorClips.Value = false;
         LieWoundedChance = Config.Bind(d, "Lying wounded chance", 0.4f,
             new ConfigDescription("Share of bodies that lie hurt for 2-5 s after the fall (curl up, a hand on the wound or reaching out) before going still. "
-                + "Not after headshots or blasts.",
-                new AcceptableValueRange<float>(0f, 1f)));
+                + "Headshots and blasts: see the two switches below.",
+                new AcceptableValueRange<float>(0f, 1f), new ConfigurationManagerAttributes { Browsable = false }));
+        // 0.21.2 (user: "why not after explosions? make a toggle for that and headshots, explosions on by default, headshots off")
+        LieWoundedAfterBlast = Config.Bind(d, "Lying wounded after blasts", true,
+            "A body killed by a blast can lie hurt (and play a floor clip) after it lands, at the Lying wounded chance. Off: blast kills go limp.");
+        LieWoundedAfterHeadshot = Config.Bind(d, "Lying wounded after headshots", false,
+            "A body killed by a headshot can lie hurt (and play a floor clip) at the Lying wounded chance. Off: headshot kills go still.");
         MeleeClutch = Config.Bind(d, "Knife deaths clutch", true,
             "A knife or a blow to the chest or stomach that kills: both hands go to the wound and it folds onto its knees.");
         LookAtShooter = Config.Bind(d, "Head turns to the shooter", true, "A dying body turns its head toward whoever shot it.");
@@ -257,51 +399,101 @@ public sealed class Plugin : BaseUnityPlugin
         FlinchWhiplash = Config.Bind(f, "Torso hit: head whiplash", true, "The head lags behind a hit to the chest or stomach.");
         // 0.17.5 (user: "remove stagger entirely, just let hit flinch handle it"): the living stagger (reel back, lean, flailing
         // arm, steps, push, interrupt, hold fire) is gone with its settings; a hit is the flinch alone
+        FlinchGun = Config.Bind(f, "Gun moves with the flinch", true,
+            "The gun in the bot's hands moves with the flinch (it follows the right hand). Visual only, like the flinch: where the "
+            + "bot aims and where its rounds go are not changed. Off: the gun stays where the game puts it while the body flinches.");
+        FlinchHeadGear = Config.Bind(f, "Head gear moves with the flinch", true,
+            "Helmets, headsets, face covers and glasses move with the head when it flinches. Most already do (EFT attaches them to the "
+            + "head); this catches the ones that are not. Visual only.");
         FlinchArms = Config.Bind(f, "Arm hit: arm jerks", true, "An arm hit knocks the arm back for a moment (the hand may leave the gun briefly).");
 
         KnockdownImpact = Config.Bind(k, "Hit strength to go down", 80f,
-            new ConfigDescription("Damage that has to land within 0.4 s (a burst, shotgun pellets; leg hits count 1.5x; any hit counts at least 8).",
+            new ConfigDescription("Damage a bot has to take within \"Damage adds up over\" seconds, from one hit or from several (leg hits count 1.5x; any hit counts at least 8).",
                 new AcceptableValueRange<float>(10f, 400f)));
+        KnockdownAddUp = Config.Bind(k, "Damage adds up over (s)", 3f,
+            new ConfigDescription("Hits within this many seconds are added together for \"Hit strength to go down\": three rounds of 30 within the time count as 90. "
+                + "0.4 = only a burst or shotgun pellets add up, as before.", new AcceptableValueRange<float>(0.1f, 20f)));
         KnockdownChance = Config.Bind(k, "Chance to go down", 0.5f,
             new ConfigDescription("Share of hits strong enough that really knock it down.", new AcceptableValueRange<float>(0f, 1f)));
+        KnockdownFightChance = Config.Bind(k, "Fights to stay up chance", 0.6f,
+            new ConfigDescription("Euphoria v2: share of knockdowns where the bot staggers and fights to stay on its feet. It may still lose the fight and fall. "
+                + "A leg hit counts half.", new AcceptableValueRange<float>(0f, 1f)));
+        // 2026-11-10 (user: "get rid of the get up animation and have it just use our ragdolls"): on by default, under a new name so a
+        // saved "(test) = false" does not keep it off. The MotionBricks get-up clips are no longer played (Knockdown.GetUp).
+        DownedBrainOn = Config.Bind(k, "Downed bots stop deciding", true,
+            "While a bot is knocked down its AI decides nothing (no healing, grenades or walking off under the ragdoll) until it is handed back. "
+            + "Bots that stay down and fight from prone keep their AI. Healing, stims and grenades are refused with or without BigBrain; with BigBrain (SAIN installs it) the rest of its AI is held too.");
+        PhysicalGetUp = Config.Bind(k, "Get up on its own muscles", true,
+            "A knocked-down bot on its front pushes itself up to its hands and knees with its own ragdoll, and can fail and try again. "
+            + "Off, or when it cannot (on its back, no arm left, out of tries): it gets up through EFT's prone.");
         KnockdownCooldown = Config.Bind(k, "Cooldown (s)", 8f,
             new ConfigDescription("From a bot going down (or a failed roll), this long before it can go down again. A long stay-down can use it all up.", new AcceptableValueRange<float>(0f, 60f)));
-        KnockdownLieMin = Config.Bind(k, "Time on the ground min (s)", 1.5f, new ConfigDescription("", new AcceptableValueRange<float>(0.3f, 10f)));
-        KnockdownLieMax = Config.Bind(k, "Time on the ground max (s)", 3f, new ConfigDescription("", new AcceptableValueRange<float>(0.3f, 15f)));
+        // 2026-11-10 (user: "remove staying down with a bad leg, instead just make the time on the ground setting have a larger cap"):
+        // the caps were 10 and 15 s; a long time on the ground is now set here, for every knockdown, and nothing is decided by legs
+        KnockdownLieMin = Config.Bind(k, "Time on the ground min (s)", 1.5f,
+            new ConfigDescription("Every knockdown lies as a ragdoll for a random time between min and max before it gets up.", new AcceptableValueRange<float>(0.3f, 60f)));
+        KnockdownLieMax = Config.Bind(k, "Time on the ground max (s)", 3f,
+            new ConfigDescription("Every knockdown lies as a ragdoll for a random time between min and max before it gets up.", new AcceptableValueRange<float>(0.3f, 120f)));
         KnockdownMisfireChance = Config.Bind(k, "Misfire chance", 0.5f,
             new ConfigDescription("Share of knockdowns where the bot gets off a reflex shot or two as it goes down (wherever the falling gun points); "
-                + "otherwise it cannot fire until it is back up.", new AcceptableValueRange<float>(0f, 1f)));
+                + "otherwise it cannot fire until it is back up.", new AcceptableValueRange<float>(0f, 1f), new ConfigurationManagerAttributes { Browsable = false }));
         BlastKnockdown = Config.Bind(k, "Explosions knock down", true,
             "A bot close to an explosion it survives (inner half of the blast reach) can be thrown down and get back up.");
-        BlastKnockdownChance = Config.Bind(k, "Explosion knockdown chance", 0.7f, new ConfigDescription("", new AcceptableValueRange<float>(0f, 1f)));
+        BlastKnockdownChance = Config.Bind(k, "Explosion knockdown chance", 0.7f, new ConfigDescription("", new AcceptableValueRange<float>(0f, 1f), new ConfigurationManagerAttributes { Browsable = false }));
         // 0.12.2 (user: "forget it, we have agony sounds anyway" - other mods already voice the hurt): off by default
         KnockdownVoice = Config.Bind(k, "Voice lines when down", false,
             "A knocked-down bot cries out as it falls and groans while it is down (EFT's own voice lines); the dead are silent.");
         KnockdownWrithe = Config.Bind(k, "Writhe while down", true,
             "A knocked-down bot rolls a little and draws a knee up now and then, so you can tell it from a dead one.");
         StayDownEnabled = Config.Bind(k, "Bad leg: stay down and fight", true,
-            "A knocked-down bot with a destroyed or badly hurt leg may not get up for a while: it sits or lies prone (see Bad leg: "
-            + "pose) and fires back, then struggles up. The Prone pose needs \"Get up through prone\".");
+            new ConfigDescription("Removed (a knockdown's time on the ground is set by \"Time on the ground\" alone).", null, new ConfigurationManagerAttributes { Browsable = false }));
         BadLegPose = Config.Bind(k, "Bad leg: pose", LegPose.Sit,
-            "Sit: sits up on its own ragdoll, turns to the shooter and fires short bursts at him (the mod aims and fires the gun). "
-            + "Prone: lies in EFT's prone and fights with its own AI.");
-        StayDownChance = Config.Bind(k, "Stay down chance", 0.7f, new ConfigDescription("", new AcceptableValueRange<float>(0f, 1f)));
+            new ConfigDescription("Removed.", null, new ConfigurationManagerAttributes { Browsable = false }));
+        StayDownChance = Config.Bind(k, "Stay down chance", 0.7f,
+            new ConfigDescription("Share of knockdowns with a badly hurt leg that stay down and fight instead of getting up.", new AcceptableValueRange<float>(0f, 1f), new ConfigurationManagerAttributes { Browsable = false }));
         StayDownLegHealth = Config.Bind(k, "Leg health to stay down", 0.35f,
-            new ConfigDescription("A leg below this share of its health (or destroyed) counts as badly hurt.", new AcceptableValueRange<float>(0f, 1f)));
-        StayDownMin = Config.Bind(k, "Stay down min (s)", 10f, new ConfigDescription("", new AcceptableValueRange<float>(1f, 120f)));
-        StayDownMax = Config.Bind(k, "Stay down max (s)", 25f, new ConfigDescription("", new AcceptableValueRange<float>(1f, 300f)));
-        KnockdownProneGetUp = Config.Bind(k, "Get up through prone", true,
-            "On: the body stays where it lies while the bot goes prone, then it stands up with EFT's own stand-up animation. "
-            + "Off (or no room to go prone): the body blends straight from lying to standing over the getting up time.");
+            new ConfigDescription("A leg below this share of its health (or destroyed) counts as badly hurt.", new AcceptableValueRange<float>(0f, 1f), new ConfigurationManagerAttributes { Browsable = false }));
+        StayDownMin = Config.Bind(k, "Stay down min (s)", 10f,
+            new ConfigDescription("A bot that stays down (bad leg) sits or lies and fights for a random time between min and max, after its "
+                + "time on the ground, then struggles up.", new AcceptableValueRange<float>(1f, 120f), new ConfigurationManagerAttributes { Browsable = false }));
+        StayDownMax = Config.Bind(k, "Stay down max (s)", 25f,
+            new ConfigDescription("A bot that stays down (bad leg) sits or lies and fights for a random time between min and max, after its "
+                + "time on the ground, then struggles up.", new AcceptableValueRange<float>(1f, 300f), new ConfigurationManagerAttributes { Browsable = false }));
+        KnockdownProneGetUp = Config.Bind(k, "Get up through prone", true, new ConfigDescription("On: the body stays where it lies while the bot goes prone, then it stands up with EFT's own stand-up animation. "
+            + "Off (or no room to go prone): the body blends straight from lying to standing over the getting up time.", null, new ConfigurationManagerAttributes { Browsable = false }));
+        // 2026-11-06 (user: "add the getup animations only for knockdowns")
+        // 2026-11-06 (user: "get rid of the motion clips"): removed the same day
+        // 2026-11-08 (user: "can we try that again?"): back as a test, off unless picked; without the clip files it gets up through EFT's prone
+        KnockdownClipGetUp = Config.Bind(k, "Get up with motion clips", false, new ConfigDescription("Test: a knocked-down bot gets up by playing a get-up clip instead of going through EFT's prone. Needs the getup clips in the mod's clips folder.", null, new ConfigurationManagerAttributes { Browsable = false }));
+        KnockdownClipSpeed = Config.Bind(k, "Get-up clip speed", 2f, new ConfigDescription(
+            "How fast the get-up clip plays (2 = twice as fast as it was made).", new AcceptableValueRange<float>(0.5f, 4f), new ConfigurationManagerAttributes { Browsable = false }));
         // 0.16.0 (user: "they dont get up right. they just kinda warp there")
-        KnockdownRollOver = Config.Bind(k, "Roll onto the front before getting up", true,
-            "A bot lying on its back rolls onto its front with its own muscles before it gets up (EFT's prone lies face down; "
-            + "off: the body turns over in the blend, which looks like a warp).");
-        KnockdownHoldStill = Config.Bind(k, "Hold still while getting up", true,
-            "While the body blends into EFT's prone, the bot's AI may not turn or crawl (else the pose slides away from where it lay).");
+        KnockdownRollOver = Config.Bind(k, "Roll onto the front before getting up", true, new ConfigDescription("A bot lying on its back rolls onto its front with its own muscles before it gets up (EFT's prone lies face down; "
+            + "off: the body turns over in the blend, which looks like a warp).", null, new ConfigurationManagerAttributes { Browsable = false }));
+        KnockdownHoldStill = Config.Bind(k, "Hold still while getting up", true, new ConfigDescription("While the bot goes prone and stands up, its AI may not turn, walk or crawl (else the body glides away from where it lay). "
+            + "A bot staying down may turn and fight but not crawl off.", null, new ConfigurationManagerAttributes { Browsable = false }));
+        // 2026-11-10 (user: "can you make the getting up faster? getting up time doesnt seem to be doing it. honestly just remove that
+        // setting"): it only ever set the blend of a get-up that no longer happens. Hidden; "Get-up speed" is the one that does it.
         KnockdownRiseTime = Config.Bind(k, "Getting up time (s)", 0.9f,
-            new ConfigDescription("Blend from lying straight to standing (when not getting up through prone).", new AcceptableValueRange<float>(0.2f, 4f)));
+            new ConfigDescription("Removed (it only set a blend that is no longer used).", new AcceptableValueRange<float>(0.2f, 4f), new ConfigurationManagerAttributes { Browsable = false }));
+        // 2026-11-10 16:5x: OFF by default, under a new name so the "on" saved an hour ago does not carry over. Its one raid: 3 of 8
+        // get-ups failed every try (user: "humping the floor or doing half assed sit ups"). The half-and-half version made since has
+        // not run either. It stays as a test switch until it has been tuned on frozen bots.
+        GetUpLimbs = Config.Bind(k, "Get up: limbs carry the body (test)", false,
+            "TEST. On: a planted hand, knee or foot is held to the ground and part of the lift goes through that limb's joints. "
+            + "Off: the hips and chest are lifted directly, which is what reliably gets a bot up.");
+        DieTryingChance = Config.Bind(k, "Dying: tries to get up chance", 0.35f,
+            new ConfigDescription("Euphoria v2: share of dying bodies that lie hurt and then try once or twice to push or sit themselves up, fail, and stay down. "
+                + "(Listed here with the get-up settings; it is about deaths.)", new AcceptableValueRange<float>(0f, 1f), new ConfigurationManagerAttributes { Browsable = false }));
+        GetUpSpeed = Config.Bind(k, "Get-up speed", 1.5f,
+            new ConfigDescription("How fast a knocked-down bot gets itself up once it starts (hands down, push, knees, foot, stand). 1 = about 4.5 s, 1.5 = about 3 s, 2 = a little over 2 s. "
+                + "Too fast and its muscles cannot keep up: it fails a try and starts again.", new AcceptableValueRange<float>(0.6f, 2.5f)));
+        KnockdownLightHit = Config.Bind(k, "Light hit: quick stumble under (damage)", 45f,
+            new ConfigDescription("A hit that would start a fight to stay up but did less than this much damage is only a quick stumble: under a second, a small "
+                + "push, and it is very likely to stay on its feet. 0 = off.", new AcceptableValueRange<float>(0f, 150f)));
 
+        // 2026-11-06 (user: "get rid of the motion clips"): death and floor clips are not loaded; 2026-11-08: the get-up clips are again
+        ClipLibrary.Load(System.IO.Path.GetDirectoryName(Info.Location), "getup_");
         LinkFeatureSwitches();     // first: bound before the clean-up, or it removed (and rewrote) them every launch
         CarryOverMovedSettings();
 
@@ -318,7 +510,13 @@ public sealed class Plugin : BaseUnityPlugin
             h.Patch(AccessTools.Method(typeof(Physics), nameof(Physics.Simulate), new[] { typeof(float) }),
                 prefix: new HarmonyMethod(typeof(Plugin), nameof(SimulatePrefix)));
             h.Patch(AccessTools.Method(typeof(BodyPartCollider), nameof(BodyPartCollider.ApplyHit)),
+                prefix: new HarmonyMethod(typeof(Plugin), nameof(SelfShotPrefix)),
                 postfix: new HarmonyMethod(typeof(Plugin), nameof(BodyPartHitPostfix)));
+            // 2026-11-07 (review): armor plates override ApplyHit without calling the base, so plate hits need their own patch
+            var plateHit = AccessTools.DeclaredMethod(typeof(ArmorPlateCollider), nameof(ArmorPlateCollider.ApplyHit));
+            if (plateHit != null)
+                h.Patch(plateHit, prefix: new HarmonyMethod(typeof(Plugin), nameof(SelfShotPrefix)),
+                    postfix: new HarmonyMethod(typeof(Plugin), nameof(BodyPartHitPostfix)));
             // 0.17.4: a corpse woken near you is frozen before EFT takes its joints off (see CorpseWake)
             h.Patch(AccessTools.Method(typeof(GameWorld), nameof(GameWorld.FindInteractable)),
                 postfix: new HarmonyMethod(typeof(CorpseWake), nameof(CorpseWake.FindInteractablePostfix)));
@@ -333,6 +531,8 @@ public sealed class Plugin : BaseUnityPlugin
                 prefix: new HarmonyMethod(typeof(Plugin), nameof(TriggerPrefix)));
             h.Patch(AccessTools.Method(typeof(BotSteering), nameof(BotSteering.ManualFixedUpdate)),
                 prefix: new HarmonyMethod(typeof(Plugin), nameof(SteeringPrefix)));
+            h.Patch(AccessTools.PropertySetter(typeof(MovementContext), nameof(MovementContext.IsInPronePose)),
+                prefix: new HarmonyMethod(typeof(Plugin), nameof(PronePrefix)));
             h.Patch(AccessTools.Method(typeof(ExplosionSharedMethods), nameof(ExplosionSharedMethods.Explosion)),
                 prefix: new HarmonyMethod(typeof(Plugin), nameof(ExplosionPrefix)));
             // 0.16.2 (user: "cant search this guy"): log every step of a body search by the local player
@@ -348,6 +548,12 @@ public sealed class Plugin : BaseUnityPlugin
                 prefix: new HarmonyMethod(typeof(Plugin), nameof(SpawnerCreatePrefix)));
             h.Patch(AccessTools.Method(typeof(CorpseRagdoll), nameof(CorpseRagdoll.StopRigidbody)),
                 prefix: new HarmonyMethod(typeof(Plugin), nameof(StopRigidbodyPrefix)));
+            // 2026-11-06 (user: "when i pick gun up game break"; errors.log twice: NullReferenceException in
+            // BotMalfunctionData.ValidateMalfunction from the player's FireOperation): see DeadBotMalfunctionPrefix
+#if !NO_MALFIX   // a build without the fix (to reproduce the stuck hands): -p:DefineConstants=NO_MALFIX
+            h.Patch(AccessTools.Method(typeof(Weapon), nameof(Weapon.ValidateMalfunction)),
+                prefix: new HarmonyMethod(typeof(Plugin), nameof(DeadBotMalfunctionPrefix)));
+#endif
             // 0.20.0: weapon drop on death (on CorpseRagdoll, so Fika's observed corpses too)
             h.Patch(AccessTools.Method(typeof(CorpseRagdoll), nameof(CorpseRagdoll.AttachWeapon)),
                 postfix: new HarmonyMethod(typeof(Plugin), nameof(AttachWeaponPostfix)));
@@ -357,7 +563,7 @@ public sealed class Plugin : BaseUnityPlugin
             var obsMethod = observed == null ? null : AccessTools.DeclaredMethod(observed, nameof(Player.ShotReactions));
             if (obsMethod != null)
                 h.Patch(obsMethod, postfix: new HarmonyMethod(typeof(Plugin), nameof(ShotReactionsPostfix)));
-            Log.LogInfo($"[EuphoriaStylePhysics] 0.21.1 loaded; toggle key {ToggleKey.Value}; patches on: Corpse.TryToCreateRagdoll, sleep hierarchy, Physics.Simulate, BodyPartCollider.ApplyHit, Player.BodyUpdate/MovementUpdate, FirearmController.SetTriggerPressed, BotSteering.ManualFixedUpdate, ExplosionSharedMethods.Explosion, Player.ShotReactions, CorpseRagdoll.StopRigidbody/AttachWeapon, loot search log" +
+            Log.LogInfo($"[EuphoriaStylePhysics] 0.22.0 loaded; toggle key {ToggleKey.Value}; patches on: Corpse.TryToCreateRagdoll, sleep hierarchy, Physics.Simulate, BodyPartCollider.ApplyHit, Player.BodyUpdate/MovementUpdate, FirearmController.SetTriggerPressed, BotSteering.ManualFixedUpdate, ExplosionSharedMethods.Explosion, Player.ShotReactions, CorpseRagdoll.StopRigidbody/AttachWeapon, loot search log" +
                         $"{(obsMethod != null ? " + ObservedPlayer.ShotReactions" : "")}; Fika {(observed != null ? "present" : "absent")}");
         }
         catch (Exception e)
@@ -366,9 +572,27 @@ public sealed class Plugin : BaseUnityPlugin
             _patchFailed = true;   // 0.17.5: was saved as Enabled = false, off on every later launch
         }
 
-        Preset.SettingChanged += (_, __) => { if (Preset.Value == StylePreset.Euphoric) ApplyEuphoric("picked in the settings"); };
-        if (Preset.Value == StylePreset.Euphoric && (!PresetApplied.Value || PresetRevision.Value < 4))
+        // 2026-11-06 (user: "what does custom do if it doesnt do exactly that? ... add that"): Custom now keeps YOUR settings.
+        // Picking V1 or V2 first saves what you have (when you come from Custom, or nothing is saved yet), picking Custom puts
+        // it back. The saved copy is amos.euphoriastylephysics.custom-settings.txt next to the .cfg.
+        _cfg = Config;
+        _lastPreset = Preset.Value;
+        Preset.SettingChanged += (_, __) =>
+        {
+            var from = _lastPreset;
+            _lastPreset = Preset.Value;
+            if (from == Preset.Value) return;
+            if (Preset.Value == StylePreset.Custom) { RestoreCustomSettings(); return; }
+            if (from == StylePreset.Custom || !System.IO.File.Exists(CustomSettingsPath)) SaveCustomSettings(from);
+            if (Preset.Value == StylePreset.EuphoriaV1) ApplyEuphoric("picked in the settings");
+            else if (Preset.Value == StylePreset.EuphoriaV2) ApplyEuphoriaV2("picked in the settings");
+        };
+        // V1 keeps its own check (revision 4) so nobody's V1 values are rewritten; V2 writes its values once (revision 101)
+        if (Preset.Value == StylePreset.EuphoriaV1 && (!PresetApplied.Value || PresetRevision.Value < 4))
             ApplyEuphoric(PresetApplied.Value ? "preset revision 4" : "first start with the preset");
+        else if (Preset.Value == StylePreset.EuphoriaV2 && (!PresetApplied.Value || PresetRevision.Value != V2Revision))
+            ApplyEuphoriaV2(PresetApplied.Value ? $"preset revision {V2Revision}" : "first start with the preset");
+        Log.LogInfo($"[EuphoriaStylePhysics] style preset: {Preset.Value}{(EuphoriaV2 ? " (V1 death types with the v2 extras)" : "")}");
 
         // 0.15.0 Fika sync, only when Fika is installed
         if (BepInEx.Bootstrap.Chainloader.PluginInfos.ContainsKey("com.fika.core"))
@@ -389,8 +613,34 @@ public sealed class Plugin : BaseUnityPlugin
         }
         else Log.LogInfo("[EuphoriaStylePhysics] Fika not installed: no sync needed");
 
+        // 2026-11-10 (user: "i thought we removed motion clips, why are there still settings for that? cleanup the settings ... remove
+        // things that dont necessarily need to be turned off, that just make everything worse if turned on or off"): these stay bound
+        // (old .cfg lines are not reported, the code that reads them is untouched) but are not shown in F12, and are held at the one
+        // value that works: the two clip settings (no clip is played any more), and the fixes nobody should turn off.
+        KnockdownClipGetUp.Value = false;
+        // 2026-11-10 17:3x, the state recommended to the user and asked for: death types on the balance controller, mostly stumbles,
+        // some clutch, a short stagger for the rest; no physical model, none the v1 way; a third of clean headshots lights out; a
+        // third of bodies that lie hurt try to get up. Hidden, so held here.
+        V2PhysicalShare.Value = 0f;
+        V2V1Share.Value = 0f;
+        HeadshotDropChance.Value = 0.35f;
+        DieTryingChance.Value = 0.35f;
+        DropDeadChance.Value = 0f;
+        // a normal rifle round (about 50) is a real knockdown, not the quick stumble: 60 -> 45, once, if still on 60
+        if (Mathf.Approximately(KnockdownLightHit.Value, 60f)) KnockdownLightHit.Value = 45f;
+        StayDownEnabled.Value = false;   // 2026-11-10: staying down (bad leg, or fighting from prone) is removed; its settings are hidden
+        KneeGuard.Value = true;
+        HandsOutOfBody.Value = true;
+        LimbsApart.Value = true;
+        SmoothCollisions.Value = true;
+        KnockdownHoldStill.Value = true;
+        SearchThroughFloor.Value = true;
+        KnockdownRollOver.Value = true;
+        KnockdownProneGetUp.Value = true;
+
         Flinch.Install();
         PatchInventoryWalker();
+        DownedBlock.Install();   // 2026-11-10: no healing, stims or grenades from a bot whose body is a ragdoll (DownedBlock.cs)
         // EFT's own explosion event (position, the explosive's max explosion distance), raised for grenades, mines and shells
         ExplosionSharedMethods.OnExplosion += OnExplosion;
     }
@@ -420,6 +670,8 @@ public sealed class Plugin : BaseUnityPlugin
         GroundBrace.Value = true;
         WallBrace.Value = true;
         LieWoundedChance.Value = 0.5f;
+        LieWoundedAfterBlast.Value = true;
+        LieWoundedAfterHeadshot.Value = false;
         MeleeClutch.Value = true;
         BurstKeepsUp.Value = false;   // 2026-11-03 (user's settings): rounds do not keep a dying body up
         LookAtShooter.Value = true;
@@ -441,7 +693,9 @@ public sealed class Plugin : BaseUnityPlugin
         KnockdownProneGetUp.Value = true;
         KnockdownVoice.Value = false;
         KnockdownRiseTime.Value = 1.3f;
-        StayDownEnabled.Value = true;
+        // 2026-11-10 (log 17:56, tester build: "leg too hurt, stays down and fights for 18 s" after the preset was picked in a raid):
+        // staying down is removed and held off at startup, but this line switched it back on whenever a preset was picked
+        StayDownEnabled.Value = false;
         BadLegPose.Value = LegPose.Sit;
         StayDownChance.Value = 0.7f;
         StayDownLegHealth.Value = 0.35f;
@@ -455,6 +709,110 @@ public sealed class Plugin : BaseUnityPlugin
         PresetRevision.Value = 4;
         Log.LogInfo($"[EuphoriaStylePhysics] Euphoric preset applied ({why}, revision 4): variety 0.15, dying 1.0-2.0 s, hold-up 0.4, stumble 0.5, flinch 0.3, "
                     + "no EFT ragdoll (drop dead 0, headshots not instant, explosions ours), blast throw 0.6; knockdowns OFF");
+    }
+
+    // Euphoria v2 (the former V3, revision 201): the V1 values (its death types were tuned on them), then a firmer hold-up (0.7: the
+    // push and the steps need something to push against; V1 0.4) and a light flinch. Its behaviours are in DeathMotion.V2.cs, Grip,
+    // Balance and Flinch (Zeta). 202 (2026-11-08): flinch 0.1; also moves a saved V3 or old V2 (102) onto these values.
+    private const int V2Revision = 203;
+    private static void ApplyEuphoriaV2(string why)
+    {
+        ApplyEuphoric(why + ", as the base of Euphoria v2");
+        DyingTimeMax.Value = 2.3f;
+        HoldUp.Value = 0.7f;
+        FlinchScale.Value = 0.1f;
+        // 2026-11-08 (user: "ill test 1.0"): picking V2 gives everyone the same V2, whatever these were left at
+        EuphoriaV2Strength.Value = 1f;
+        V2Grip.Value = true;
+        V2PlantFeet.Value = true;
+        V2People.Value = true;
+        V2GroundLife.Value = true;
+        // 2026-11-10, revision 203 (user: "what should the defaults be, i think someone else testing it would really help me";
+        // "build it, then let me test it first"): the values everything of 0.22.0 was tuned at, so a tester sees what the user saw.
+        // Knockdowns are ON here for the test build; whether they stay on in a release is not decided.
+        KnockdownEnabled.Value = true;
+        KnockdownImpact.Value = 80f;
+        KnockdownChance.Value = 0.5f;
+        KnockdownFightChance.Value = 0.6f;
+        KnockdownCooldown.Value = 8f;
+        KnockdownLieMin.Value = 1.5f;
+        KnockdownLieMax.Value = 3f;
+        GetUpSpeed.Value = 1.5f;
+        KnockdownLightHit.Value = 45f;
+        MuscleScale.Value = 0.35f;
+        MuscleMathsV2.Value = true;
+        StumbleScale.Value = 1f;
+        WallBrace.Value = false;   // 2026-11-10: a V1 behaviour, replaced by the grab (also off in code under v2: DeathMotion.LookForWall)
+        BadLegPose.Value = LegPose.Prone;   // 2026-11-08: fights with its own AI (the physics sit rarely got upright enough to fire)
+        PresetApplied.Value = true;
+        PresetRevision.Value = V2Revision;
+        Log.LogInfo($"[EuphoriaStylePhysics] Euphoria v2 preset applied ({why}, revision {V2Revision}): the V1 values, then dying 1.0-2.3 s, hold-up 0.7, flinch 0.1, v2 strength 1, grab and planted feet on");
+    }
+
+    private static ConfigFile _cfg;
+    private static StylePreset _lastPreset;
+    private static string CustomSettingsPath =>
+        System.IO.Path.Combine(System.IO.Path.GetDirectoryName(_cfg.ConfigFilePath), "amos.euphoriastylephysics.custom-settings.txt");
+
+    // every setting of this mod except the preset's own bookkeeping, one "section<TAB>key<TAB>value" line each
+    private static void SaveCustomSettings(StylePreset from)
+    {
+        try
+        {
+            var lines = new List<string> { $"# Euphoria Style Physics: your own settings, saved {DateTime.Now:yyyy-MM-dd HH:mm} when leaving {from}. Picking Custom puts them back." };
+            foreach (var def in _cfg.Keys)
+            {
+                var e = _cfg[def];
+                if (ReferenceEquals(e, Preset) || ReferenceEquals(e, PresetApplied) || ReferenceEquals(e, PresetRevision)) continue;
+                lines.Add($"{def.Section}\t{def.Key}\t{e.GetSerializedValue()}");
+            }
+            System.IO.File.WriteAllLines(CustomSettingsPath, lines);
+            Log.LogInfo($"[EuphoriaStylePhysics] your settings saved ({lines.Count - 1}) before the {Preset.Value} preset; pick Custom to get them back");
+        }
+        catch (Exception e) { Log.LogWarning($"[EuphoriaStylePhysics] your settings could not be saved: {e.Message}"); }
+    }
+
+    private static void RestoreCustomSettings()
+    {
+        try
+        {
+            if (!System.IO.File.Exists(CustomSettingsPath))
+            {
+                Log.LogInfo("[EuphoriaStylePhysics] Custom picked: no saved settings yet, the current values stay");
+                return;
+            }
+            int n = 0, missing = 0;
+            foreach (var line in System.IO.File.ReadAllLines(CustomSettingsPath))
+            {
+                if (line.StartsWith("#")) continue;
+                var p = line.Split(new[] { '\t' }, 3);
+                if (p.Length < 3) continue;
+                var def = new ConfigDefinition(p[0], p[1]);
+                if (!_cfg.ContainsKey(def)) { missing++; continue; }
+                var e = _cfg[def];
+                if (ReferenceEquals(e, Preset) || ReferenceEquals(e, PresetApplied) || ReferenceEquals(e, PresetRevision)) continue;
+                if (e.GetSerializedValue() != p[2]) { e.SetSerializedValue(p[2]); n++; }
+            }
+            Log.LogInfo($"[EuphoriaStylePhysics] Custom picked: your saved settings are back ({n} changed{(missing > 0 ? $", {missing} no longer exist" : "")})");
+        }
+        catch (Exception e) { Log.LogWarning($"[EuphoriaStylePhysics] your settings could not be restored: {e.Message}"); }
+    }
+
+    // old preset names ("Euphoric", "EuphoriaV3"): BepInEx cannot read them into the enum and would fall back to the default
+    private static string SavedPresetName(string path)
+    {
+        try
+        {
+            if (!System.IO.File.Exists(path)) return "";
+            foreach (var line in System.IO.File.ReadAllLines(path))
+            {
+                var t = line.Trim();
+                if (t.StartsWith("Style preset =", StringComparison.Ordinal))
+                    return t.Substring("Style preset =".Length).Trim();
+            }
+        }
+        catch { }
+        return "";
     }
 
     private void Update()
@@ -562,6 +920,8 @@ public sealed class Plugin : BaseUnityPlugin
             KnownCorpses.RemoveAll(c => c == null);
             KnownCorpses.Add(__instance);
         }
+        if (__instance != null && __instance.Ragdoll != null) JointGuard.Track(__instance);
+        if (__instance != null) Knockdown.WideBounds(__instance.transform);
         if (__instance != null && __instance.Ragdoll != null)
             try { CorpseWake.Track(__instance, __instance.GetComponent<Player>()?.Profile?.Nickname ?? __instance.name); }
             catch (Exception e) { Log.LogWarning($"[EuphoriaStylePhysics] corpse not tracked for waking: {e.Message}"); }
@@ -583,6 +943,33 @@ public sealed class Plugin : BaseUnityPlugin
         }
     }
 
+    // 2026-11-07 (user: "make sure if the bots flinch they dont accidentally shoot themselves"): the flinch (and the gun following
+    // it) is visual only and undone before the game fires, so it cannot aim a round into the bot. EFT ignores a shooter's own body
+    // only for the round's first fragment, though: a fragment or a ricochet can still come back into the bot that fired it. A bot's
+    // own bullet never hurts it (grenades and other explosions are untouched).
+    private static int _selfShots;
+    private static bool SelfShotPrefix(BodyPartCollider __instance, DamageInfo damageInfo, ref PlayerHitInfo __result)
+    {
+        try
+        {
+            var shooter = damageInfo.Player;
+            if (shooter == null || !shooter.IsAI || __instance.playerBridge == null) return true;
+            if ((damageInfo.DamageType & EDamageType.Bullet) == 0) return true;
+            var hitP = __instance.playerBridge.iPlayer;
+            var shotP = shooter.iPlayer;
+            if (hitP == null || shotP == null) return true;
+            if (!ReferenceEquals(hitP, shotP) && hitP.ProfileId != shotP.ProfileId) return true;
+            __result = null;
+            if (++_selfShots <= 5 || VerboseLog.Value)
+                Log.LogInfo($"[EuphoriaStylePhysics] {shotP.Profile?.Nickname ?? shotP.ProfileId}: its own round came back into it " +
+                            $"({__instance.BodyPartType}), no damage");
+            return false;
+        }
+        catch { return true; }
+    }
+
+    private static int _downHitLogs;
+
     private static void BodyPartHitPostfix(BodyPartCollider __instance, DamageInfo damageInfo)
     {
         if (!IsOn || !damageInfo.IsForwardHit) return;
@@ -595,6 +982,20 @@ public sealed class Plugin : BaseUnityPlugin
                 if (c != null) rb = c.attachedRigidbody;
             }
             if (rb != null) DeathMotion.OnRound(rb, damageInfo.HitPoint, damageInfo.Direction, damageInfo.Damage);
+            // 2026-11-08 (user: "their hitbox stays where they last were standing"): where rounds really land on a downed bot
+            if (_downHitLogs < 40 && Knockdown.Count > 0 && __instance != null)
+            {
+                var hit = __instance.GetComponentInParent<Player>();
+                string phase = Knockdown.PhaseOf(hit);
+                if (hit != null && phase != "-")
+                {
+                    _downHitLogs++;
+                    var pelvisBone = hit.PlayerBones?.Pelvis?.Original;
+                    Log.LogInfo($"[EuphoriaStylePhysics] {hit.Profile?.Nickname}: round into {__instance.name} while down ({phase}): " +
+                                $"{(pelvisBone != null ? Vector3.Distance(damageInfo.HitPoint, pelvisBone.position).ToString("F2") : "?")} m from the body's hips, " +
+                                $"{Vector3.Distance(damageInfo.HitPoint, hit.Position):F2} m from its root");
+                }
+            }
         }
         catch (Exception e)
         {
@@ -685,6 +1086,7 @@ public sealed class Plugin : BaseUnityPlugin
     private static void AttachWeaponPostfix(CorpseRagdoll __instance, Rigidbody weaponRigidbody)
     {
         if (!IsOn || weaponRigidbody == null) return;
+        if (RuptureCompat.OwnsCorpses) return;   // 2026-11-11: Rupture drops and simulates the corpse's weapon itself
         try
         {
             if (_otherWeaponDrop < 0)
@@ -811,8 +1213,9 @@ public sealed class Plugin : BaseUnityPlugin
     {
         private Rigidbody _rb;
         private Vector3 _long = Vector3.forward;   // the gun's long side, in its own frame (the fitted box's longest edge)
+        private Vector3 _thin = Vector3.right;     // 2026-11-07: its thinnest side (lying on its side = this points up or down)
         private float _since, _slow;
-        private int _nudges;
+        private int _nudges, _rolls;
 
         private void Start()
         {
@@ -823,6 +1226,14 @@ public sealed class Plugin : BaseUnityPlugin
             {
                 Vector3 z = box.size;
                 _long = z.x >= z.y && z.x >= z.z ? Vector3.right : z.y >= z.z ? Vector3.up : Vector3.forward;
+                _thin = z.x <= z.y && z.x <= z.z ? Vector3.right : z.y <= z.z ? Vector3.up : Vector3.forward;
+            }
+            // 2026-11-07 (user screenshot: "the gun just flew out of his hands"): it leaves the hand with the hand's speed, which with
+            // the v2 push and a flinching arm could throw it; held to what a dropped gun would carry
+            if (_rb != null && !_rb.isKinematic)
+            {
+                _rb.velocity = Vector3.ClampMagnitude(_rb.velocity, 2.5f);
+                _rb.angularVelocity = Vector3.ClampMagnitude(_rb.angularVelocity, 6f);
             }
         }
 
@@ -846,6 +1257,17 @@ public sealed class Plugin : BaseUnityPlugin
                 _nudges++;
                 return;
             }
+            // 2026-11-07 (user screenshot: a rifle on the stairs "landed perfectly still facing up", standing on its drum mag and stock
+            // the way it is held): lying is not enough, a dropped gun ends on its side. Upright at rest, it is rolled over (3 tries).
+            bool onSide = Mathf.Abs(Vector3.Dot(transform.TransformDirection(_thin), Vector3.up)) > 0.6f;
+            if (rest && lying && !onSide && _rolls < 3)
+            {
+                _rb.WakeUp();
+                _rb.AddTorque(along.normalized * ((_rolls % 2 == 0 ? 1f : -1f) * 3f), ForceMode.VelocityChange);
+                _slow = 0f;
+                _rolls++;
+                return;
+            }
             // only at rest and lying down (or given up after three pushes); 15 s is a safety cap
             if (rest || Time.time - _since > 15f) FlattenAndLock();
         }
@@ -856,7 +1278,7 @@ public sealed class Plugin : BaseUnityPlugin
         internal void FlattenAndLock()
         {
             if (_rb == null) { Done(); return; }
-            LayFlat(_rb, _long);
+            LayFlat(_rb, _long, _thin);
             _rb.velocity = Vector3.zero;
             _rb.angularVelocity = Vector3.zero;
             if (!_rb.isKinematic)
@@ -867,15 +1289,24 @@ public sealed class Plugin : BaseUnityPlugin
             Done();
         }
 
-        private static void LayFlat(Rigidbody rb, Vector3 longLocal)
+        private static void LayFlat(Rigidbody rb, Vector3 longLocal, Vector3 thinLocal)
         {
             var t = rb.transform;
             Vector3 along = t.TransformDirection(longLocal);
-            if (Mathf.Abs(Vector3.Dot(along, Vector3.up)) < 0.5f) return;   // already lying
-            Vector3 flat = Vector3.ProjectOnPlane(along, Vector3.up);
-            if (flat.sqrMagnitude < 1e-4f) flat = Vector3.ProjectOnPlane(t.right, Vector3.up);
-            if (flat.sqrMagnitude < 1e-4f) flat = Vector3.forward;
-            Quaternion rot = Quaternion.FromToRotation(along, flat.normalized) * t.rotation;
+            bool lyingNow = Mathf.Abs(Vector3.Dot(along, Vector3.up)) < 0.5f;
+            bool onSideNow = Mathf.Abs(Vector3.Dot(t.TransformDirection(thinLocal), Vector3.up)) > 0.6f;
+            if (lyingNow && onSideNow) return;   // already lying on its side
+            Quaternion rot = t.rotation;
+            if (!lyingNow)
+            {
+                Vector3 flat = Vector3.ProjectOnPlane(along, Vector3.up);
+                if (flat.sqrMagnitude < 1e-4f) flat = Vector3.ProjectOnPlane(t.right, Vector3.up);
+                if (flat.sqrMagnitude < 1e-4f) flat = Vector3.forward;
+                rot = Quaternion.FromToRotation(along, flat.normalized) * rot;
+            }
+            // and onto its side: the thinnest side up or down, whichever is nearer (a turn about its long side)
+            Vector3 thinW = rot * thinLocal;
+            rot = Quaternion.FromToRotation(thinW, Vector3.up * (Vector3.Dot(thinW, Vector3.up) >= 0f ? 1f : -1f)) * rot;
             Vector3 pos = t.position;
             var box = rb.GetComponent<DroppedWeaponState>()?.Box;
             if (box != null && Physics.Raycast(rb.worldCenterOfMass + Vector3.up * 0.3f, Vector3.down, out var hit, 3f,
@@ -1146,9 +1577,52 @@ public sealed class Plugin : BaseUnityPlugin
     // 0.16.0: the AI does not turn a bot that is blending from its ragdoll into EFT's prone
     private static bool SteeringPrefix(BotSteering __instance) => !Knockdown.HoldsStill(__instance?._player);
 
+    // 2026-11-08 (log: every bot picked to fight from the ground this session "no room to go prone (Run)"): not room; SAIN's cover logic
+    // keeps setting BotLay.IsLay = false, which takes the bot out of prone. A bot that stays down stays down until its time is up.
+    private static void PronePrefix(Player ____player, ref bool value)
+    {
+        if (!value && Knockdown.KeepsProne(____player)) value = true;
+    }
+
     private static void TriggerPrefix(Player.FirearmController __instance, ref bool pressed)
     {
         if (pressed && __instance != null && Knockdown.BlocksFire(__instance._player)) pressed = false;
+    }
+
+    // EFT bug: a bot hooks its malfunction check onto its gun (Weapon.OnMalfunctionValidate) and never unhooks it when it dies. Whoever
+    // picks the gun up and fires it runs the dead bot's check, which reads the gone bot's settings and brain and throws in the middle
+    // of starting the shot: the hands stay stuck (no firing, no switching, no meds). Before each check, a hook whose bot is dead or
+    // gone is dropped; the gun then behaves like any other (EFT: no hook = the malfunction stands).
+    private static readonly System.Reflection.FieldInfo MalfHook = AccessTools.Field(typeof(Weapon), "OnMalfunctionValidate");
+    private static int _malfHooksDropped;
+    private static void DeadBotMalfunctionPrefix(Weapon __instance)
+    {
+        try
+        {
+            if (MalfHook == null || !(MalfHook.GetValue(__instance) is Func<Weapon.EMalfunctionState, bool> hooks)) return;
+            Func<Weapon.EMalfunctionState, bool> keep = null;
+            int dropped = 0;
+            foreach (var d in hooks.GetInvocationList())
+            {
+                var f = (Func<Weapon.EMalfunctionState, bool>)d;
+                if (f.Target is BotMalfunctionData bm)
+                {
+                    var o = bm._owner;
+                    var pl = o != null ? o.GetPlayer : null;
+                    if (o == null || pl == null || pl.HealthController == null || !pl.HealthController.IsAlive || o.Settings?.FileSettings == null)
+                    {
+                        dropped++;
+                        continue;
+                    }
+                }
+                keep += f;
+            }
+            if (dropped == 0) return;
+            MalfHook.SetValue(__instance, keep);
+            if (++_malfHooksDropped <= 5)
+                Log.LogInfo($"[EuphoriaStylePhysics] {__instance.ShortName}: a dead bot's malfunction check was still hooked on the gun (EFT bug), removed so firing it cannot get the hands stuck");
+        }
+        catch (Exception e) { Log.LogWarning($"[EuphoriaStylePhysics] malfunction hook check failed: {e.Message}"); }
     }
 
     private static float _simTime, _realTime;
@@ -1159,6 +1633,7 @@ public sealed class Plugin : BaseUnityPlugin
         if (Physics.simulationMode != SimulationMode.Script) return;
         _simTime += step;
         DeathMotion.StepAll(step);
+        JointGuard.Step(step);
     }
 
     // 0.15.2 (user: they fall in slow motion sometimes): EFT's smoothed stepping caps a frame's physics at 0.03 s, so at low
@@ -1184,10 +1659,28 @@ public sealed class Plugin : BaseUnityPlugin
             Log.LogInfo($"[EuphoriaStylePhysics] physics behind real time by {lag * 1000f:F0} ms: extra step {step * 1000f:F0} ms ({_catchUps} so far, FPS {1f / Mathf.Max(0.001f, Time.deltaTime):F0})");
     }
 
+    private static int _noBodySleeps;
+
     private static bool TryPutToSleepPrefix(PlayerRigidbodySleepHierarchy __instance, ref bool __result)
     {
         // A dying body standing still for a moment must not be put to sleep (EFT then freezes the whole corpse as it is).
         var rb = __instance?.RigidbodySpawner != null ? __instance.RigidbodySpawner.Rigidbody : null;
+        // 2026-11-05 (two users: NullReferenceException in GetMassNormalizedKineticEnergy <- CanSleep <- WorkingCycle): a part whose
+        // rigidbody is already gone (destroyed by a mod or a teardown) made EFT's CanSleep throw, which killed the corpse's settle
+        // coroutine: the body never froze, never called its "stopped" callback, and the error repeated. A part with no body cannot
+        // move, so it counts as asleep; StopRigidbody(null) after the loop is already handled (StopRigidbodyPrefix).
+        // 2026-11-06 (errors.log: the same NullReferenceException in TryPutToSleep, 8 times in one raid): only parts not yet marked
+        // were caught; a part already marked MustBeSleeping went on into EFT's code and threw there. Every part with no body now.
+        if (__instance != null && rb == null)
+        {
+            bool first = !__instance.MustBeSleeping;
+            __instance.MustBeSleeping = true;
+            __result = true;
+            if (first && (++_noBodySleeps <= 5 || _noBodySleeps % 100 == 0))
+                Log.LogInfo($"[EuphoriaStylePhysics] corpse part {__instance.BodyPart} has no physics body: counted as asleep "
+                            + $"(EFT would have thrown and stopped settling the corpse; {_noBodySleeps} so far)");
+            return false;
+        }
         if (rb != null && DeathMotion.IsDriven(rb))
         {
             __result = false;
@@ -1199,8 +1692,37 @@ public sealed class Plugin : BaseUnityPlugin
             __result = false;
             return false;
         }
+        // 2026-11-10 (user screenshot: a dead scav on Factory still holding its arm up to a forklift tyre; log: "left hand on a wall
+        // ... Loader_01", dying over after 1.01 s): EFT's sleep is a latch. The first frame a part is slow (0.05 J/kg, about 0.3 m/s)
+        // with its parent asleep it is put to sleep, marked, and slept again every frame, so gravity never gets it back. A hand our
+        // muscles held on a wall is at rest the frame the motion ends, and so is a limb at the top of a swing: it froze in the air.
+        // A part now has to stay slow for StillFor seconds before EFT may latch it; one that is only passing through rest falls first.
+        if (rb != null && IsOn && !__instance.MustBeSleeping)
+        {
+            if (rb.GetMassNormalizedKineticEnergy() >= EFTHardSettings.Instance.CorpseEnergyToSleep)
+            {
+                SlowSince.Remove(__instance);
+                __result = false;
+                return false;
+            }
+            if (!SlowSince.TryGetValue(__instance, out float since))
+            {
+                if (SlowSince.Count > 4096) SlowSince.Clear();
+                SlowSince[__instance] = since = Time.time;
+            }
+            if (Time.time - since < StillFor)
+            {
+                if (rb.IsSleeping()) rb.WakeUp();   // Unity's own sleep would hide a part hanging in the air from this check
+                __result = false;
+                return false;
+            }
+            SlowSince.Remove(__instance);
+        }
         return true;
     }
+
+    private const float StillFor = 0.6f;
+    private static readonly Dictionary<PlayerRigidbodySleepHierarchy, float> SlowSince = new Dictionary<PlayerRigidbodySleepHierarchy, float>();
 
     private static void ShotReactionsPostfix(Player __instance, DamageInfo shot, EBodyPart bodyPart)
     {
@@ -1228,4 +1750,5 @@ internal sealed class ConfigurationManagerAttributes
 {
     public int? Order;
     public string DispName;
+    public bool? Browsable;
 }

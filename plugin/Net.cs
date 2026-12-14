@@ -4,6 +4,7 @@ using EFT;
 using UnityEngine;
 
 [assembly: InternalsVisibleTo("EuphoriaStylePhysics.Fika")]
+[assembly: InternalsVisibleTo("EuphoriaStylePhysics.BigBrain")]   // 2026-11-10: the downed brain layer, its own DLL for the same reason
 
 namespace EuphoriaStylePhysics;
 

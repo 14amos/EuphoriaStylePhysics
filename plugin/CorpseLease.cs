@@ -11,7 +11,8 @@ namespace EuphoriaStylePhysics
         private static readonly Dictionary<Corpse, string> Holders = new Dictionary<Corpse, string>();
         private static readonly List<Corpse> Dead = new List<Corpse>();
 
-        internal static bool IsLeased(Corpse corpse) => corpse != null && Holders.Count > 0 && Holders.ContainsKey(corpse);
+        // 2026-11-11: with Rupture simulating corpses (RuptureCompat), every corpse is Rupture's
+        internal static bool IsLeased(Corpse corpse) => corpse != null && (RuptureCompat.OwnsCorpses || (Holders.Count > 0 && Holders.ContainsKey(corpse)));
 
         internal static bool TryAcquire(Corpse corpse, string owner)
         {

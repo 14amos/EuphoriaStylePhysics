@@ -39,9 +39,48 @@ internal static class Flinch
         public float Quiet;
         public Vector3 LastPoint;
         public float LastHitAt;
+        public Cloth[] Cloths;   // 2026-11-10: see TouchCloth
+        public bool ClothLooked;
     }
 
-    private const float Zeta = 0.4f, SubStep = 1f / 120f;
+    // 2026-11-10 (user's clip: a long pale thing on a scav's head stretching and whipping about while it flinches; "look at the thing
+    // on the scavs head ... and the flinches can we fix that too"): the flinch turns the head for the picture and turns it back before
+    // the next frame, every frame. Anything on that bot simulated as cloth sees its anchor snap away and back twice a frame and is
+    // thrown about by it. Cloth on a flinching bot is told, after each of those two moves, that its anchor did not move.
+    // Whether the thing in the clip IS cloth is not known: the log says what was found on the first flinch of each bot.
+    private static readonly List<Cloth> ClothTouched = new List<Cloth>(8);
+    private static int _clothLogged;
+
+    private static void TouchCloth(Rig rig, Player p)
+    {
+        if (!rig.ClothLooked)
+        {
+            rig.ClothLooked = true;
+            try { rig.Cloths = p.GetComponentsInChildren<Cloth>(true); } catch { rig.Cloths = null; }
+            if (rig.Cloths != null && rig.Cloths.Length > 0 && _clothLogged++ < 12)
+                Plugin.Log.LogInfo($"[EuphoriaStylePhysics] {p.Profile?.Nickname}: {rig.Cloths.Length} cloth part(s) on it ({rig.Cloths[0].name})");
+        }
+        if (rig.Cloths == null) return;
+        foreach (var c in rig.Cloths) if (c != null && c.enabled) ClothTouched.Add(c);
+    }
+
+    private static void CalmCloth(bool clear)
+    {
+        // 2026-11-10: no longer told to hold still (that left it behind the head); it now sees the flinched head itself (Install)
+        if (clear) ClothTouched.Clear();
+        if (ClothTouched.Count >= 0) return;
+        for (int i = 0; i < ClothTouched.Count; i++)
+        {
+            var c = ClothTouched[i];
+            if (c != null) c.ClearTransformMotion();
+        }
+        if (clear) ClothTouched.Clear();
+    }
+
+    private const float SubStep = 1f / 120f;
+    // 2026-11-06: Euphoria v2 (shotSnap unSnapRatio 0.7): less damping, so the snap swings back further before it settles.
+    // Euphoria v1 and Custom keep 0.4.
+    private static float Zeta => Plugin.V2Extras ? 0.25f : 0.4f;
 
     private static readonly Dictionary<Player, Rig> Rigs = new Dictionary<Player, Rig>();
     private static readonly List<KeyValuePair<Transform, Quaternion>> Saved = new List<KeyValuePair<Transform, Quaternion>>(64);
@@ -65,11 +104,24 @@ internal static class Flinch
             var root = PlayerLoop.GetCurrentPlayerLoop();
             if (Has(root, typeof(ApplyStep))) return;
             bool undo = Insert(ref root, typeof(EarlyUpdate), null, new PlayerLoopSystem { type = typeof(UndoStep), updateDelegate = Undo });
-            bool apply = Insert(ref root, typeof(PostLateUpdate), typeof(PostLateUpdate.UpdateAllSkinnedMeshes),
+            // 2026-11-10 (user, after cloth was told to hold still: "cloth didnt move but the head did, so the head went through the
+            // cloth"): that was the fault all along, not a cure. Unity reads where cloth's anchors are (PhysicsSkinnedClothBeginUpdate)
+            // BEFORE it updates the skinned meshes, and the flinch was applied in between: the cloth was simulated on the head where
+            // the animation had it, the head was drawn where the flinch put it. The flinch now goes in before cloth looks, when that
+            // step comes before the meshes (it does in this Unity); cloth then hangs from the head it is drawn on.
+            Type before = typeof(PostLateUpdate.UpdateAllSkinnedMeshes);
+            foreach (var ph in root.subSystemList)
+            {
+                if (ph.type != typeof(PostLateUpdate) || ph.subSystemList == null) continue;
+                int iCloth = Array.FindIndex(ph.subSystemList, x => x.type == typeof(PostLateUpdate.PhysicsSkinnedClothBeginUpdate));
+                int iSkin = Array.FindIndex(ph.subSystemList, x => x.type == typeof(PostLateUpdate.UpdateAllSkinnedMeshes));
+                if (iCloth >= 0 && (iSkin < 0 || iCloth < iSkin)) before = typeof(PostLateUpdate.PhysicsSkinnedClothBeginUpdate);
+            }
+            bool apply = Insert(ref root, typeof(PostLateUpdate), before,
                 new PlayerLoopSystem { type = typeof(ApplyStep), updateDelegate = Apply });
             PlayerLoop.SetPlayerLoop(root);
             Plugin.Log.LogInfo($"[EuphoriaStylePhysics] flinch steps in the player loop: undo at EarlyUpdate start {undo}, apply before " +
-                               $"UpdateAllSkinnedMeshes {apply}");
+                               $"{before.Name} {apply}");
         }
         catch (Exception e)
         {
@@ -83,8 +135,9 @@ internal static class Flinch
     {
         if (Time.unscaledTime - _lastCheck < 1f) return;   // 0.17.5: was 5 s: another mod swaps the loop now and then
         _lastCheck = Time.unscaledTime;
-        if (_noLoop || !SpringsOn || Has(PlayerLoop.GetCurrentPlayerLoop(), typeof(ApplyStep))) return;
-        Undo();
+        if (_noLoop || Has(PlayerLoop.GetCurrentPlayerLoop(), typeof(ApplyStep))) return;
+        Undo();   // 2026-11-07 (review): always, or a pose left by the last Apply stays on the bones while the springs are off
+        if (!SpringsOn) return;
         Plugin.Log.LogWarning("[EuphoriaStylePhysics] flinch steps were gone from the player loop (replaced by someone), putting them back");
         Install();
     }
@@ -355,6 +408,7 @@ internal static class Flinch
             {
                 var rig = kv.Value;
                 var p = rig.Player;
+                if (p != null) TouchCloth(rig, p);
                 if (p == null || p.HealthController == null || !p.HealthController.IsAlive || !SpringsOn || !Plugin.IsOn ||
                     Knockdown.IsActive(p))
                 {
@@ -367,6 +421,32 @@ internal static class Flinch
                     continue;
                 }
                 if (cam != null && (cam.transform.position - p.Position).sqrMagnitude > maxD2) continue;
+                // 2026-11-07 (user: "would it be possible to make the gun move with the flinch?"): EFT places the gun on its own
+                // (not under the spine), so it stood still while the body flinched around it. It follows the right hand by however
+                // far the flinch moved the hand, and is put back with the bones before the next frame (aim and shots never see it).
+                Transform gun = null, palm = null;
+                Vector3 palmP0 = Vector3.zero, gunP0 = Vector3.zero;
+                Quaternion palmR0 = Quaternion.identity;
+                if (Plugin.FlinchGun.Value)
+                {
+                    var pb = p.PlayerBones;
+                    gun = pb?.WeaponRoot?.Original;
+                    palm = pb?.RightPalm;
+                    var pelvisT = pb?.Pelvis?.Original;
+                    if (gun == null || palm == null || pelvisT != null && gun.IsChildOf(pelvisT)) gun = null;   // already rides on the body
+                    else { palmP0 = palm.position; palmR0 = palm.rotation; gunP0 = gun.position; }
+                }
+                // 2026-11-07 (user: "make helmet and other head items move with head flinch"): EFT parents helmets, headsets, face
+                // covers and eyewear to the head bone (PlayerBody.GetSlotBone) or skins them to the rig, so they follow the head on
+                // their own. Any head gear that is NOT under the head bone (a mod's own attach point, a model EFT re-parented) gets
+                // the head's flinch delta here, like the gun gets the palm's.
+                Transform headT = rig.Head >= 0 ? rig.Bones[rig.Head].T : null;
+                Vector3 headP0 = headT != null ? headT.position : Vector3.zero;
+                Quaternion headR0 = headT != null ? headT.rotation : Quaternion.identity;
+                HeadGear.Clear();
+                GearWatch.Clear();
+                if (headT != null && Plugin.FlinchHeadGear.Value) CollectHeadGear(p, headT, rig.Pelvis >= 0 ? rig.Bones[rig.Pelvis].T : null);
+                bool moved = false;
                 foreach (var b in rig.Bones)   // parents first: a child adds its own spin on top of its parent's
                 {
                     if (b.T == null) continue;
@@ -374,14 +454,83 @@ internal static class Flinch
                     if (ang < 1e-4f) continue;
                     Saved.Add(new KeyValuePair<Transform, Quaternion>(b.T, b.T.localRotation));
                     b.T.rotation = Quaternion.AngleAxis(ang * Mathf.Rad2Deg, b.Theta / ang) * b.T.rotation;
+                    moved = true;
                 }
+                if (gun != null && moved)
+                {
+                    Quaternion d = palm.rotation * Quaternion.Inverse(palmR0);
+                    SavedPos.Add(new KeyValuePair<Transform, Vector3>(gun, gun.localPosition));
+                    Saved.Add(new KeyValuePair<Transform, Quaternion>(gun, gun.localRotation));
+                    gun.SetPositionAndRotation(palm.position + d * (gunP0 - palmP0), d * gun.rotation);
+                }
+                if (moved && headT != null && HeadGear.Count > 0)
+                {
+                    Quaternion d = headT.rotation * Quaternion.Inverse(headR0);
+                    foreach (var g in HeadGear)
+                    {
+                        SavedPos.Add(new KeyValuePair<Transform, Vector3>(g, g.localPosition));
+                        Saved.Add(new KeyValuePair<Transform, Quaternion>(g, g.localRotation));
+                        g.SetPositionAndRotation(headT.position + d * (g.position - headP0), d * g.rotation);
+                    }
+                }
+                if (moved && headT != null && (headT.rotation * Quaternion.Inverse(headR0)) != Quaternion.identity)
+                    foreach (var w in GearWatch)
+                        if (w.Key != null && GearMovedLogged.Count < 20) GearLeft.Add(new KeyValuePair<Transform, Vector3>(w.Key, w.Key.position));
             }
             foreach (var k in Drop) Rigs.Remove(k);
+            CalmCloth(false);
         }
         catch (Exception e)
         {
             Fail(e);
         }
+    }
+
+    private static readonly List<Transform> HeadGear = new List<Transform>(4);
+    private static readonly EquipmentSlot[] HeadSlots = { EquipmentSlot.Headwear, EquipmentSlot.Earpiece, EquipmentSlot.FaceCover, EquipmentSlot.Eyewear };
+    private static readonly HashSet<string> GearLogged = new HashSet<string>();
+
+    // the head-gear models that would not follow the head bone by themselves (not under it, not skinned to the rig)
+    private static void CollectHeadGear(Player p, Transform head, Transform pelvis)
+    {
+        var body = p.PlayerBody;
+        if (body?.SlotViews == null) return;
+        foreach (var slot in HeadSlots)
+        {
+            if (!body.SlotViews.TryGetByKey(slot, out var view) || view?.Model == null) continue;
+            var t = view.Model.transform;
+            bool under = t.IsChildOf(head), skinned = view.Dresses != null && view.Dresses.Length > 0 && !under && t.GetComponentInChildren<SkinnedMeshRenderer>(true) != null;
+            if (GearLogged.Add(slot + "|" + view.Model.name))
+                Plugin.Log.LogInfo($"[EuphoriaStylePhysics] head gear {slot} {view.Model.name}: parent {(t.parent != null ? t.parent.name : "none")}, " +
+                                   (under ? "under the head bone (follows the flinch)" : skinned ? "skinned to the rig (follows the flinch)" : "moved with the head flinch"));
+            // under the neck or spine (a mod's attach point): it already turned with that bone, the head's delta would double it
+            bool onBody = !under && pelvis != null && t.IsChildOf(pelvis);
+            bool inOther = false;
+            foreach (var g in HeadGear) if (t.IsChildOf(g)) { inOther = true; break; }
+            if (!under && !skinned && !onBody && !inOther) HeadGear.Add(t);
+            if (!skinned) GearWatch.Add(new KeyValuePair<Transform, Vector3>(t, Vector3.zero));
+        }
+    }
+
+    // 2026-11-07 (user has seen helmets stay put while the head flinches, though EFT parents them to the head): where each head-gear
+    // model was left after the flinch, checked at the next frame's start. If something moved it in between (a camera callback, another
+    // mod), the log says so once per model.
+    private static readonly List<KeyValuePair<Transform, Vector3>> GearWatch = new List<KeyValuePair<Transform, Vector3>>(8);
+    private static readonly List<KeyValuePair<Transform, Vector3>> GearLeft = new List<KeyValuePair<Transform, Vector3>>(8);
+    private static readonly HashSet<string> GearMovedLogged = new HashSet<string>();
+
+    private static void CheckGearLeft()
+    {
+        foreach (var kv in GearLeft)
+        {
+            var t = kv.Key;
+            if (t == null) continue;
+            float d = (t.position - kv.Value).magnitude;
+            if (d > 0.005f && GearMovedLogged.Add(t.name))
+                Plugin.Log.LogWarning($"[EuphoriaStylePhysics] head gear {t.name} was moved {d * 100f:F1} cm by something else after the flinch " +
+                                      $"put it with the head (parent {(t.parent != null ? t.parent.name : "none")})");
+        }
+        GearLeft.Clear();
     }
 
     // Steps every spring of a rig; false when it has been at rest for a while (the rig is dropped).
@@ -415,6 +564,7 @@ internal static class Flinch
 
     private static void Undo()
     {
+        try { if (GearLeft.Count > 0) CheckGearLeft(); } catch { GearLeft.Clear(); }
         for (int i = Saved.Count - 1; i >= 0; i--)
         {
             var t = Saved[i].Key;
@@ -427,6 +577,7 @@ internal static class Flinch
             if (t != null) t.localPosition = SavedPos[i].Value;
         }
         SavedPos.Clear();
+        try { CalmCloth(true); } catch { ClothTouched.Clear(); }
     }
 
     internal static void Fail(Exception e)

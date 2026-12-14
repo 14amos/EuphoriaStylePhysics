@@ -3,3 +3,7 @@ obj/
 out/
 *.bak*
 __pycache__/
+bin/
+obj/
+out/
+*.bak*

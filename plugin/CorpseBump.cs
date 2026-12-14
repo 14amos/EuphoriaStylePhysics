@@ -33,22 +33,34 @@ internal static class CorpseBump
         if (speed < 0.4f || speed > 12f) return;   // standing still, or a teleport / vehicle jump
         Vector3 dir = v / speed;
 
-        int n = Physics.OverlapCapsuleNonAlloc(pos + Vector3.up * 0.1f, pos + Vector3.up * 0.8f, 0.3f, Hits,
+        // 0.21.2 (user: "make it look smoother when you walk through bodies"): the push was half the missing speed in one go, every
+        // frame, on whichever part the 0.3 m capsule touched. Physics steps at most 60 times a second (Smoothie) while frames come
+        // faster, and the body's speed only changes on a step, so at 144 FPS two or three of those kicks landed per step: limbs popped
+        // and flailed, and a part just outside the capsule got nothing while its neighbour got all of it. Now the push eases in by
+        // time, not by frame (the same per second at any frame rate), reaches a little wider and fades out toward the edge, so the
+        // parts next to the one you touch go along and the body slides as one; pushed parts lose some of their spin.
+        const float Reach = 0.5f, Full = 0.2f, Ease = 9f;   // m, m, 1/s
+        int n = Physics.OverlapCapsuleNonAlloc(pos + Vector3.up * 0.1f, pos + Vector3.up * 0.8f, Reach, Hits,
             1 << LayersMaskController.DeadbodyLayer, QueryTriggerInteraction.Ignore);
         if (n == 0) return;
         Done.Clear();
         float want = speed * Plugin.WalkPushScale.Value;
+        float k = 1f - Mathf.Exp(-Ease * dt);
         for (int i = 0; i < n; i++)
         {
             var rb = Hits[i] != null ? Hits[i].attachedRigidbody : null;
             if (rb == null || rb.isKinematic || !Done.Add(rb) || DeathMotion.IsDriven(rb) || Plugin.DroppedWeapons.Contains(rb)
                 || CorpseLeases.IsLeased(CorpseWake.CorpseOfBody(rb))) continue;   // frozen, still dying on our muscles, a dropped gun, or a body another mod holds
             Vector3 side = Vector3.ProjectOnPlane(rb.worldCenterOfMass - pos, Vector3.up);
+            float near = 1f - Mathf.Clamp01((side.magnitude - Full) / (Reach - Full));
+            near = near * near * (3f - 2f * near);   // full against your legs, nothing at the edge of the reach
+            if (near <= 0.01f) continue;
             side = Vector3.ProjectOnPlane(side, dir);
             Vector3 push = side.sqrMagnitude > 1e-4f ? (dir + 0.4f * side.normalized).normalized : dir;
-            float add = Mathf.Clamp(want - Vector3.Dot(rb.velocity, push), 0f, 3f) * 0.5f;
-            if (add <= 0.01f) continue;
-            rb.AddForce(push * add + Vector3.up * (0.15f * add), ForceMode.VelocityChange);   // a little lift so it slides, not digs in
+            float add = Mathf.Clamp(want * near - Vector3.Dot(rb.velocity, push), 0f, 3f) * k;
+            if (add <= 0.002f) continue;
+            rb.AddForce(push * add + Vector3.up * (0.1f * add), ForceMode.VelocityChange);   // a little lift so it slides, not digs in
+            rb.angularVelocity *= 1f - 0.5f * k * near;   // pushed, not flung: a limb loses some spin instead of whipping round
             _bumps++;
             if (_bumps == 1 || Plugin.VerboseLog.Value && _bumps % 100 == 0)
                 Plugin.Log.LogInfo($"[EuphoriaStylePhysics] walked into a body ({rb.name}) at {speed:F1} m/s: pushed ({_bumps} so far)");

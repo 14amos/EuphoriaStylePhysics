@@ -13,11 +13,11 @@ namespace EuphoriaStylePhysics;
 // between each body and its parent toward the pose it died in (plus bent knees, a curled spine, arms reaching for the
 // wound, a wall or the ground); "support" is an outside hand that holds the pelvis up and the torso upright and fades out,
 // so the body sags, stumbles and drops instead of folding at once. All of it is stepped right before each physics step.
-internal sealed class DeathMotion : MonoBehaviour
+internal sealed partial class DeathMotion : MonoBehaviour
 {
     // 0.20.0 (user: "deaths lying down or in the air"): Ground = killed lying down, Airborne = killed with the feet off the ground;
     // both were EFT's ragdoll before. No outside support for either (nothing to hold up, nothing to stand on).
-    private enum Style { Stagger, LegGives, HeadRipple, HeadLegsGo, Slump, Tumble, Clutch, Knock, Blast, Ground, Airborne }
+    private enum Style { Stagger, LegGives, HeadRipple, HeadLegsGo, Slump, Tumble, Clutch, Knock, Blast, Ground, Airborne, Physical }   // Physical: Euphoria v2 only (DeathMotion.V2.cs)
     private enum Role { Other, Pelvis, Spine, Neck, Head, ThighL, ThighR, CalfL, CalfR, UpperL, UpperR, ForeL, ForeR, HandL, HandR, FootL, FootR }
     private enum Goal { None, Wall, Wound, Ground, Guard, Gun }
 
@@ -86,6 +86,8 @@ internal sealed class DeathMotion : MonoBehaviour
     private float _sitFor, _sitFrom, _sitTo, _sitW;
     internal bool Sitting => _sitW > 0.6f;
     internal bool HasShooter => _hasShooter;
+    // 2026-11-10: which way the body faces now (flat), for a bot that stood up by itself
+    internal Vector3 FacingNow => _pelvis >= 0 && _bodies[_pelvis].Rb != null ? Flat3(_bodies[_pelvis].Rb.rotation * _fwdLocal) : Vector3.zero;
 
     // 0.16.0 (user: they fired "while their head is buried in the ground"): a sitting body fires only while it really sits up
     internal bool UprightToFire(out string why)
@@ -168,6 +170,7 @@ internal sealed class DeathMotion : MonoBehaviour
     internal static bool IsDriven(Rigidbody rb) => Driven.ContainsKey(rb);
     internal static int ActiveCount => Active.Count;
 
+
     private static int WorldMask
     {
         get
@@ -187,7 +190,8 @@ internal sealed class DeathMotion : MonoBehaviour
         string who = player.Profile?.Nickname ?? player.ProfileId;
         if (CorpseLeases.IsLeased(corpse))   // 2026-11-04: another mod already holds this corpse (CorpseLeaseV1)
         {
-            Plugin.Log.LogInfo($"[EuphoriaStylePhysics] {who} dies without our motion: its corpse is leased by another mod");
+            if (!RuptureCompat.OwnsCorpses || Plugin.VerboseLog.Value)
+                Plugin.Log.LogInfo($"[EuphoriaStylePhysics] {who} dies without our motion: its corpse is " + (RuptureCompat.OwnsCorpses ? "Rupture's" : "leased by another mod"));
             return;
         }
         int dyingNow = 0;
@@ -255,6 +259,9 @@ internal sealed class DeathMotion : MonoBehaviour
 
     private void OnDestroy()
     {
+        ReleaseGrip("over");   // 2026-11-06: a v2 grip never outlives the dying motion
+        PuUnpinAll();          // 2026-11-10: nor a hold on the ground from getting up
+        ProbeStop();
         if (_knock && !_aborted && !_ended)
         {
             _ended = true;
@@ -262,12 +269,20 @@ internal sealed class DeathMotion : MonoBehaviour
             catch (Exception e) { Plugin.Log.LogError($"[EuphoriaStylePhysics] knockdown hand-back failed: {e}"); }
         }
         if (_t > 0f)
-            Plugin.Log.LogInfo($"[EuphoriaStylePhysics] {_name}: {(_knock ? "down" : "dying")} over after {_t:F2} s ({_endReason ?? "removed"})" +
+            Plugin.Log.LogInfo($"[EuphoriaStylePhysics] {_name}: {(_knock ? "down" : "dying")} over after {_t:F2} s ({_endReason ?? "removed"}){(BalanceOn ? BalanceReport() : LegStruts ? LegReport() : "")}" +
                                $"{(_pelvis >= 0 && _bodies[_pelvis].Rb != null ? $", body {Vector3.Distance(_bodies[_pelvis].Rb.position, transform.position):F1} m from the root" : "")}" +
-                               $"{(_durAdded > 0f ? $", rounds kept it up {_durAdded:F2} s longer" : "")}{HandsReport()}");
+                               $"{(_durAdded > 0f ? $", rounds kept it up {_durAdded:F2} s longer" : "")}{HandsReport()}{LimbsReport()}{PeopleReport()}{LifeReport()}{SupportReport()}{FloorReport()}{CarryReport()}");
         Active.Remove(this);
         foreach (var b in _bodies)
             if (b.Rb != null && Driven.TryGetValue(b.Rb, out var owner) && owner == this) Driven.Remove(b.Rb);
+        // 2026-11-10 (user: "this scavs body settled, then his arm has been dangling for the past like minute straight, just going back
+        // and forth slowing down very slowly, can you make it slow down a bit faster"): a corpse near the player is kept a live
+        // ragdoll (CorpseWake), and EFT's bodies have next to no damping on turning, so an arm hanging over an edge swings like a
+        // pendulum for a minute. From the end of our dying motion every part of the corpse loses its spin within a second or two.
+        // Falling and sliding are not slowed (that is the other drag).
+        if (!_knock)
+            foreach (var b in _bodies)
+                if (b.Rb != null && b.Rb.angularDrag < 2.5f) b.Rb.angularDrag = 2.5f;
     }
 
     // ---------------------------------------------------------------- setup
@@ -275,6 +290,7 @@ internal sealed class DeathMotion : MonoBehaviour
     private bool Setup(Player player, PlayerPoolObject pool, bool knock = false, DamageInfo knockInfo = default, EBodyPart knockPart = default)
     {
         _name = player.Profile?.Nickname ?? player.ProfileId;
+        _self = player;
         var info = knock ? knockInfo : LastDamageInfoRef(player);
         var part = knock ? knockPart : player.LastDamagedBodyPart;
         string infoFrom = knock ? "the hit" : "game";
@@ -383,9 +399,14 @@ internal sealed class DeathMotion : MonoBehaviour
         float footGap = FootGap();
         bool airborne = !_knock && !lying && footGap > 0.15f;
         bool crouched = height < 0.7f;
-        if (!_knock && Plugin.HeadshotInstantDrop.Value && part == EBodyPart.Head && (type & (EDamageType.Bullet | EDamageType.Sniper)) != 0)
-            return Skip($"headshot, instant drop ({cause})");
-        if (!_knock && _rnd.NextDouble() < Plugin.DropDeadChance.Value) return Skip($"drops dead ({cause})");
+        // 2026-11-10 (user: "can some headshots just drop instantly with no further voice lines or animations? still want some that
+        // arent instant kill. but also dont use regular eft ragdolls at all"): a share of bullet headshots, and the drop-dead share,
+        // go limp on the spot. They used to be handed to EFT's ragdoll; now the body stays ours, limp: no muscles, no steps, no hand
+        // on the wound, no twitches, its voice cut, and only its limbs and the ground still watched (GoLimp).
+        if (!_knock && part == EBodyPart.Head && (type & (EDamageType.Bullet | EDamageType.Sniper)) != 0 &&
+            (Plugin.HeadshotInstantDrop.Value || (Plugin.CauseOn ? HeadClean(info) : _rnd.NextDouble() < Plugin.HeadshotDropChance.Value)))
+            return GoLimp(player, $"headshot, lights out ({cause})");
+        if (!_knock && !Plugin.CauseOn && _rnd.NextDouble() < Plugin.DropDeadChance.Value) return GoLimp(player, $"drops dead ({cause})");
 
         Vector3 vel = Vector3.zero;
         try { vel = player.Velocity; } catch { /* observed players without a movement context */ }
@@ -409,15 +430,58 @@ internal sealed class DeathMotion : MonoBehaviour
         else if (lying) _style = Style.Ground;
         else if (running) _style = Style.Tumble;
         else if (!weapon || info.HitPoint == Vector3.zero || crouched) _style = Style.Slump;
-        else if (part == EBodyPart.Head) _style = _rnd.NextDouble() < Plugin.HeadshotLegsGoChance.Value ? Style.HeadLegsGo : Style.HeadRipple;
+        else if (part == EBodyPart.Head) _style = !Plugin.CauseOn && _rnd.NextDouble() < Plugin.HeadshotLegsGoChance.Value ? Style.HeadLegsGo : Style.HeadRipple;
         // 0.7.0: a knife or a blow to the body: both hands go to it, it folds onto its knees
         else if (Plugin.MeleeClutch.Value && (type & (EDamageType.Melee | EDamageType.Blunt)) != 0 && part is EBodyPart.Chest or EBodyPart.Stomach)
             _style = Style.Clutch;
         else if (part == EBodyPart.LeftLeg || part == EBodyPart.RightLeg) _style = Style.LegGives;
         else _style = Style.Stagger;
+        // 2026-11-10 (user: "i feel like stumble deaths with steps are too common? should we start the merge with some euphoria v1
+        // esque deaths?"): under Euphoria v2 every standing kill by a round to the trunk or an arm was the Stagger: a stumble on
+        // catch steps. Now only a share of them is (setting, 0.45); of the rest, a round to the chest or stomach is as often the
+        // clutch (hands to the wound, onto its knees) as the slump (the legs fold and it sinks where it stands); an arm hit slumps.
+        // 2026-11-10 16:3x (user: "i feel like the death ragdolls look worse in v2"; log: 7 Slump to 7 Stagger; asked which part:
+        // "The kind of death"): the Slump was written for a bot killed crouching and is a plain fold on one that stood: out. The
+        // ones that do not stumble off now either clutch the wound (chest or stomach, half of them) or are a SHORT stagger: the
+        // same death, over in 0.55-0.9 s on a step or none, at about half the push.
+        if (!_knock && !Plugin.CauseOn && _style == Style.Stagger && Plugin.EuphoriaV2 && _rnd.NextDouble() >= Plugin.V2StaggerShare.Value)
+        {
+            if (part is EBodyPart.Chest or EBodyPart.Stomach && _rnd.NextDouble() < 0.5) _style = Style.Clutch;
+            else { _shortStagger = true; Plugin.Log.LogInfo($"[EuphoriaStylePhysics] {_name}: a short stagger"); }
+        }
+        // 2026-11-06 (user: "would maybe the physical death model help us here" -> "port it"): with Euphoria v2, every death on its
+        // feet is the Physical one from the 0.20 line: no death types, the push, balance, wound and draining strength decide it
+        // 2026-11-10 16:4x (user: "i thought the deaths for v2 used the new physical model?" ... "lets try v2 with physical model"): back
+        // as a share of the deaths under the v2 preset (setting, 1 = all of them). A Physical death runs as it did when it was the
+        // v2 death: its own draining strength, fling, intent and hold-up, v1's catch step, and NOT the balance controller (it was
+        // never written against it); the other v2 extras (snap, grab, planted feet, people, ground life) still apply.
+        if (!_knock && (Plugin.PhysicalModel || Plugin.CauseOn || Plugin.EuphoriaV2 && _rnd.NextDouble() < Plugin.V2PhysicalShare.Value) &&
+            _style is Style.Stagger or Style.LegGives or Style.HeadRipple or Style.HeadLegsGo or Style.Slump or Style.Clutch or Style.Tumble)
+        {
+            _style = Style.Physical;
+            _shortStagger = false;
+            _physHead = part == EBodyPart.Head && weapon;
+            _physTorso = part is EBodyPart.Chest or EBodyPart.Stomach;
+        }
 
+        // 2026-11-10 (user screenshot: a bot hit from behind while running off, folding forward: "this guy easily couldve caught himself and
+        // kept trying to run away"): Euphoria v2, a round into a bot that is running.
+        //  - killed: six in ten do not tumble at once (Style.Tumble: 0.35-0.6 s, then down) but run on: a stagger along the way they
+        //    ran, on the balance controller's catch steps, for 1.2-2.1 s before the legs go.
+        //  - knocked: see _kbRun below.
+        bool runOn = !_knock && Plugin.V2Extras && _style == Style.Tumble && weapon && part != EBodyPart.Head && _rnd.NextDouble() < 0.6;
+        if (runOn) _style = Style.Stagger;
+
+        // 2026-11-08: most knockdowns on Euphoria v2 step first; one in seven still just drops, and a crouching bot has no steps to take
+        _kb = _knock && _style == Style.Knock && Plugin.EuphoriaV2 && !crouched && (Plugin.CauseOn || _rnd.NextDouble() >= 0.15);
+        bool kbLeg = _kb && part is EBodyPart.LeftLeg or EBodyPart.RightLeg;
+        // 2026-11-10: knocked while running: it nearly always fights for its feet, stumbling on the way it ran, is never planned to
+        // lose, may fold further forward before it counts as lost, and a won fight hands it straight back to its AI: it runs on.
+        _kbRun = _kb && !_remote && _runVel.magnitude > 2.5f;
         float min = Plugin.DyingTimeMin.Value, max = Mathf.Max(min, Plugin.DyingTimeMax.Value);
-        _dur = _style switch
+        // 2026-11-08 (user: "make them not always fall over during a knockdown, make them fight to stay up, like in rdr2")
+        _kbFight = _kb && !_remote && _sitFor <= 0f && (Plugin.CauseOn ? -1.0 : _rnd.NextDouble()) < (_kbRun ? Mathf.Max(0.9f, Plugin.KnockdownFightChance.Value) : Plugin.KnockdownFightChance.Value) * (kbLeg ? 0.5f : 1f);
+        _dur = _kbFight ? (kbLeg ? Rand(1f, 1.8f) : Rand(1.4f, 2.4f)) : _kb ? (kbLeg ? Rand(0.6f, 1.1f) : Rand(0.9f, 1.7f)) : _style switch
         {
             Style.HeadLegsGo => 0.15f,
             Style.HeadRipple => Rand(0.45f, 0.8f),
@@ -429,13 +493,17 @@ internal sealed class DeathMotion : MonoBehaviour
             Style.Airborne => 2.5f,   // the same: cut short when it comes down
             Style.Ground => Rand(0.35f, 0.7f),   // the muscles hold its pose a moment, then let go
             Style.Clutch => Rand(1f, 2.2f),
+            Style.Physical => Plugin.CauseOn ? PhysicalStrengthTime(part, weapon, crouched, min, max, CauseStrength(part, weapon, info)) : PhysicalStrengthTime(part, weapon, crouched, min, max),
             _ => Rand(min, max)
         };
+        if (runOn) _dur = Rand(1.2f, 2.1f);
         if (fall && _style == Style.Slump) _dur = Rand(0.25f, 0.45f);   // fall damage kills on landing: the legs fold at once
+        if (_shortStagger) _dur = Rand(0.55f, 0.9f);
         _legsGoAt = _style == Style.HeadRipple ? _dur * Rand(0.55f, 0.85f) : _dur;
         _kneelAmount = _style switch { Style.Ground or Style.Airborne => 0f, Style.Slump or Style.Clutch => 1f, Style.Tumble or Style.Knock => Rand(0.5f, 0.8f), _ => Rand(0.55f, 1f) };
         _leanMax = _style switch { Style.Slump => Rand(20f, 35f), Style.Tumble => Rand(35f, 55f), Style.Knock => Rand(25f, 40f), Style.Clutch => Rand(30f, 45f), _ => Rand(10f, 30f) };
-        _stumbleDir = _style == Style.Tumble ? _runVel.normalized : dir == Vector3.zero ? fwd : dir;
+        _stumbleDir = _style == Style.Tumble || runOn ? _runVel.normalized : dir == Vector3.zero ? fwd : dir;
+        if (_kbRun) _stumbleDir = (_runVel.normalized * 0.75f + (dir == Vector3.zero ? fwd : dir) * 0.25f).normalized;
         bool melee = (type & (EDamageType.Melee | EDamageType.Blunt)) != 0;
         _stumbleSpeed = _style switch
         {
@@ -447,12 +515,48 @@ internal sealed class DeathMotion : MonoBehaviour
             Style.Tumble => _runVel.magnitude * 0.6f,
             _ => 0f
         } * (_style == Style.Tumble ? 1f : Plugin.StumbleScale.Value);
+        if (_shortStagger) _stumbleSpeed *= 0.55f;
+        if (_style == Style.Physical) SetupPhysical(info, part, weapon, melee, pelvisRb, fwd, dir, right);
+        if (_kb) _stumbleSpeed = Mathf.Clamp(_stumbleSpeed * 0.55f, 0.5f, 1.6f);   // what its feet can follow (3 m/s only ever dragged it over)
+        if (_kbRun) _stumbleSpeed = Mathf.Clamp(_runVel.magnitude * 0.5f, 1f, 2f);
+        if (runOn)
+        {
+            _stumbleSpeed = Mathf.Clamp(_runVel.magnitude * 0.45f, 0.9f, 1.8f);
+            Plugin.Log.LogInfo($"[EuphoriaStylePhysics] {_name}: killed running at {_runVel.magnitude:F1} m/s, runs on for {_dur:F1} s at {_stumbleSpeed:F1} m/s");
+        }
+        if (_kb) _kbFallFrom = 0.55f * _dur;
+        if (_kbFight)
+        {
+            // three in ten lose it even if nothing else goes wrong: it looks like it might make it, then it goes
+            // 2026-11-10 (log: 13 of 15, then 4 of 6 fights lost): two in ten, and never one that was running
+            // 2026-11-10: no roll under the v2 preset: it only loses outright to a hit over twice what it takes to knock it down
+            _kbLoseAt = Plugin.CauseOn
+                ? (!_kbRun && info.Damage >= 2.2f * Plugin.KnockdownImpact.Value * Plugin.Toughness.Value ? Rand(0.5f, 0.9f) * _dur : -1f)
+                : (!_kbRun && _rnd.NextDouble() < 0.2 ? Rand(0.5f, 0.9f) * _dur : -1f);
+            Plugin.Log.LogInfo($"[EuphoriaStylePhysics] {_name}: fights to stay up for {_dur:F1} s{(_kbRun ? $", was running at {_runVel.magnitude:F1} m/s" : "")}{(_kbLoseAt > 0f ? $", will lose it at {_kbLoseAt:F1} s" : "")}");
+        }
 
-        if (_style == Style.LegGives)
+        // 2026-11-10 (user: "maybe make them more likely to catch their balance? just a quick stumble for light shots like this"): a hit
+        // under the "light hit" damage that starts a fight to stay up is a short one: 0.7-1 s, a push it can follow, it only buckles a
+        // little, it is never planned to lose, and it is allowed to fold further before it counts as lost.
+        // 2026-11-10: by the hardest round of the hits that added up, not by the last one
+        if (_kbFight && !_kbRun && Plugin.KnockdownLightHit.Value > 0f && Mathf.Max(info.Damage, Knockdown.StartPeak) < Plugin.KnockdownLightHit.Value)
+        {
+            _kbLight = true;
+            _dur = Rand(0.7f, 1f);
+            _kbFallFrom = 0.55f * _dur;
+            _kbLoseAt = -1f;
+            _stumbleSpeed = Mathf.Max(0.35f, _stumbleSpeed * 0.6f);
+            Plugin.Log.LogInfo($"[EuphoriaStylePhysics] {_name}: a light hit ({info.Damage:F0} dmg): a quick stumble, {_dur:F1} s at {_stumbleSpeed:F1} m/s");
+        }
+
+        if (_style == Style.LegGives || kbLeg || _style == Style.Physical && part is EBodyPart.LeftLeg or EBodyPart.RightLeg)
         {
             _legSide = part == EBodyPart.LeftLeg ? -1 : 1;
             _stumbleDir = (_stumbleDir + right * (0.6f * _legSide)).normalized;
         }
+
+        LeanToDrop();   // 2026-11-10: stairs or a drop ahead: it goes that way (DeathMotion.Roll.cs)
 
         // the wound and the hand that goes to it
         try
@@ -488,10 +592,12 @@ internal sealed class DeathMotion : MonoBehaviour
             }
         }
         if (_woundBody != null) _woundLocal = _woundBody.transform.InverseTransformPoint(info.HitPoint);
+        SetupV2(info, part);   // 2026-11-06: Euphoria v2 preset only (DeathMotion.V2.cs)
         if (Plugin.HandOnWound.Value && _woundBody != null &&
-            (_style == Style.Clutch || (_style == Style.Stagger || _style == Style.LegGives || _style == Style.Knock || _style == Style.Ground) && Often(0.75f)))
+            (_style == Style.Clutch || (_style == Style.Stagger || _style == Style.LegGives || _style == Style.Knock || _style == Style.Ground
+                                        || _style == Style.Physical && !_physHead) && Often(0.75f)))
             ChooseWoundArm(right);
-        if (_style == Style.Clutch && _woundArm >= 0 && _arms[1 - _woundArm].Ok) _woundArm2 = 1 - _woundArm;
+        if ((_style == Style.Clutch || _style == Style.Physical && melee && _physTorso) && _woundArm >= 0 && _arms[1 - _woundArm].Ok) _woundArm2 = 1 - _woundArm;
 
         if (_style == Style.Blast)
         {
@@ -509,11 +615,16 @@ internal sealed class DeathMotion : MonoBehaviour
                 _closeness = 0.6f;
             }
         }
+        _hitPart = part;   // 0.20.0 floor clips: a leg wound sits up holding the leg
+        ClipBones();
         _braces = Plugin.GroundBrace.Value && _style != Style.HeadLegsGo && _style != Style.Blast && _style != Style.Ground
                   && (_style == Style.Tumble || _style == Style.Knock || _style == Style.Airborne || Often(0.7f));
 
-        // 0.17.5 ("Blast throw" says blast kills go limp; half of them lay hurt): not after a blast
-        if (_knock || _style != Style.HeadLegsGo && _style != Style.HeadRipple && _style != Style.Blast && _rnd.NextDouble() < Plugin.LieWoundedChance.Value)
+        // 0.17.5 ("Blast throw" said blast kills go limp; half of them lay hurt): not after a blast
+        // 0.21.2: blasts and headshots each have a switch (blasts on, headshots off); a blast's lying hurt starts at its landing (Land)
+        bool head = _style == Style.HeadLegsGo || _style == Style.HeadRipple || _style == Style.Physical && _physHead;
+        bool hurtAllowed = head ? Plugin.LieWoundedAfterHeadshot.Value : _style != Style.Blast || Plugin.LieWoundedAfterBlast.Value;
+        if (_knock || hurtAllowed && (Plugin.CauseOn ? LiesHurtByCause(info, part) : _rnd.NextDouble() < Plugin.LieWoundedChance.Value))
         {
             _lieHurt = true;
             _hurtFrom = _dur + 0.3f;
@@ -542,18 +653,20 @@ internal sealed class DeathMotion : MonoBehaviour
             }
             _curl = Rand(0.3f, 0.6f);
         }
-        if (!_knock && Plugin.Throes.Value > 0f && _rnd.NextDouble() >= Plugin.ThroesNoneChance.Value)
+        LifeSetup();   // 2026-11-10: may lengthen the lying hurt (DeathMotion.Ground.cs)
+        if (!_knock && Plugin.Throes.Value > 0f && (Plugin.CauseOn ? TwitchesByCause(info, part) : _rnd.NextDouble() >= Plugin.ThroesNoneChance.Value))
         {
             _throesFrom = (_lieHurt ? _hurtTo : _dur) + Rand(0.5f, 1.2f);
             _throesTo = _throesFrom + Rand(1.2f, 3f);
             _throesPower = Plugin.Throes.Value * Rand(0.5f, 1f);
         }
 
-        Plugin.Log.LogInfo($"[EuphoriaStylePhysics] {_name} {(_knock ? "is knocked down" : "dies")}: {_style}{(crouched ? " (crouched)" : "")} ({cause} from {infoFrom}, dmg {info.Damage:F0}, " +
+        Plugin.Log.LogInfo($"[EuphoriaStylePhysics] {Plugin.Clock} {_name} {(_knock ? "is knocked down" : "dies")}: {_style}{(crouched ? " (crouched)" : "")} ({cause} from {infoFrom}, dmg {info.Damage:F0}, " +
                            $"speed {_runVel.magnitude:F1} m/s), {_dur:F2} s on its feet, stumble {_stumbleSpeed:F2} m/s, kneel {_kneelAmount:F2}, " +
                            $"hand {(_woundArm < 0 ? "-" : _woundArm == 0 ? "L" : "R")}{(_woundArm2 >= 0 ? "+" + (_woundArm2 == 0 ? "L" : "R") : "")}->{(_woundBody != null ? _woundBody.name : "-")}, " +
                            $"arms out {(_braces ? "yes" : "no")}, shooter {(_hasShooter ? "known" : "-")}, lies hurt {(_lieHurt ? $"{_hurtTo - _hurtFrom:F1} s" : "no")}, twitches {(_throesTo > 0 ? "yes" : "no")}, {_bodies.Count} bodies, {spines} spine, " +
-                           $"{_mass:F0} kg, arms {(_arms[0].Ok ? "L" : "")}{(_arms[1].Ok ? "R" : "")}, physics {PhysicsMode()}");
+                           $"{_mass:F0} kg, arms {(_arms[0].Ok ? "L" : "")}{(_arms[1].Ok ? "R" : "")}, physics {PhysicsMode()}" +
+                           (_v2 ? $", Euphoria v2 {_v2Intent} (snap {_v2Snap.magnitude:F1}, spin {_v2Spin.y:F1})" : ""));
         if (Plugin.VerboseLog.Value) Plugin.Log.LogInfo($"[EuphoriaStylePhysics] bodies: {roles}");
         if (!_knock) SeparateOverlaps(player);   // Knockdown does its own (it keeps them apart for the whole knockdown)
         return true;
@@ -610,6 +723,27 @@ internal sealed class DeathMotion : MonoBehaviour
         return 99;
     }
 
+    private bool _shortStagger;
+    private bool _instant;
+    private Player _mute;
+
+    private bool GoLimp(Player player, string why)
+    {
+        _instant = true;
+        _limpTo = 6f;
+        _mute = player;
+        Hush();
+        Plugin.Log.LogInfo($"[EuphoriaStylePhysics] {Plugin.Clock} {_name} dies limp, at once: {why}");
+        return true;
+    }
+
+    // no last words: whatever line it had begun is cut (and again for the first half second, the death line can come a frame later)
+    private void Hush()
+    {
+        try { _mute?.Speaker?.Shut(); }
+        catch (Exception) { _mute = null; }
+    }
+
     private bool Skip(string why)
     {
         Plugin.Log.LogInfo($"[EuphoriaStylePhysics] {_name} dies with EFT's ragdoll: {why}");
@@ -641,10 +775,12 @@ internal sealed class DeathMotion : MonoBehaviour
         bool dying = Driven.TryGetValue(rb, out var dm) && dm != null;
         if (dying)
         {
+            dm.KbHit(dir);
             if (Plugin.BurstKeepsUp.Value) dm.TakeRound(rb);
             // 0.20.0 (user: "when they die they dont get pushed by rounds until theyre on the ground"): while its time on its feet lasts
             // a round neither pushes it nor makes the hold give way; once it is down, rounds push it as before
             if (dm.OnFeet) return;
+            dm.LifeHit();   // 2026-11-10: a round into a body that lies hurt (DeathMotion.Ground.cs)
             dm.TakeHit(rb, dir);
         }
         // 0.17.5: our own push only when RealTargets does not push corpses itself (both together pushed twice)
@@ -673,6 +809,121 @@ internal sealed class DeathMotion : MonoBehaviour
             Plugin.Log.LogInfo($"[EuphoriaStylePhysics] round #{_roundLogs} into {(dying ? "a dying" : "a dead")} body ({rb.name}): impulse {impulse:F1} N s, dmg {damage:F0}");
     }
 
+    // 2026-11-08 (user: "sometimes they go flying when they knockdown"; log: Tornado 17.5 and 16.2 m, Витян Лапа 12 m from where they
+    // stood, parts up to 14 m/s; the session before: never over 2.6 m): the only speed limit was 9 m/s per part, which still lets a
+    // whole body cross a room, and on the ground nothing stopped it sliding. A knockdown (not a blast) now holds the whole body under
+    // a stumble's speed, no part far from that, and on the ground it stops within a metre. What it had to take off is logged, with
+    // when, so the push that starts it can be found.
+    // 2026-11-08 (user: "some get stuck under the ground"): hips under the floor it stood on, with that floor right above them, is a body that
+    // went through. It is put back on top, whole, with its fall stopped. Only surfaces at about its own floor's height count, so
+    // rolling under a table or off a ledge is left alone.
+    private bool _rescueLogged;
+    private void FloorRescue(Rigidbody pelvis)
+    {
+        // 2026-11-10 (user screenshot: a body half through a grate, chest and arms under it, hips still on top; "sometimes they fall through
+        // the floor"): only the hips were watched. The chest is now too: its middle under the floor it stood on, with that floor over it.
+        if (_chest >= 0 && pelvis.position.y > _groundY - 0.15f)
+        {
+            var chest = _bodies[_chest].Rb;
+            if (chest.position.y < _groundY - 0.02f &&
+                Physics.Raycast(new Vector3(chest.position.x, _groundY + 0.4f, chest.position.z), Vector3.down, out var cHit, 0.4f + (_groundY - chest.position.y), WorldMask, QueryTriggerInteraction.Ignore) &&
+                cHit.point.y > chest.position.y + 0.05f)
+            {
+                float up = cHit.point.y + 0.13f - chest.position.y;
+                foreach (var b in _bodies)
+                {
+                    b.Rb.position += Vector3.up * up;
+                    Vector3 v = b.Rb.velocity;
+                    if (v.y < 0f) b.Rb.velocity = new Vector3(v.x, 0f, v.z);
+                }
+                if (!_rescueLogged)
+                {
+                    _rescueLogged = true;
+                    Plugin.Log.LogWarning($"[EuphoriaStylePhysics] {_name}: chest went {up:F2} m through {cHit.collider.name} ({LayerMask.LayerToName(cHit.collider.gameObject.layer)}) at {_t:F2} s, put back on top");
+                }
+                return;
+            }
+        }
+        if (pelvis.position.y > _groundY - 0.15f) return;
+        Vector3 from = new Vector3(pelvis.position.x, _groundY + 0.4f, pelvis.position.z);
+        if (!Physics.Raycast(from, Vector3.down, out var hit, 0.4f + (_groundY - pelvis.position.y), WorldMask, QueryTriggerInteraction.Ignore)) return;
+        if (hit.point.y < pelvis.position.y + 0.1f) return;
+        float lift = hit.point.y + 0.15f - pelvis.position.y;
+        foreach (var b in _bodies)
+        {
+            b.Rb.position += Vector3.up * lift;
+            Vector3 v = b.Rb.velocity;
+            if (v.y < 0f) b.Rb.velocity = new Vector3(v.x, 0f, v.z);
+        }
+        if (!_rescueLogged)
+        {
+            _rescueLogged = true;
+            Plugin.Log.LogWarning($"[EuphoriaStylePhysics] {_name}: went {lift:F2} m through {hit.collider.name} ({LayerMask.LayerToName(hit.collider.gameObject.layer)}) at {_t:F2} s, put back on top");
+        }
+    }
+
+    private bool _speedLogged, _fallLogged, _riseLogged;
+    private void KnockSpeedLimit(Rigidbody pelvis, float dt)
+    {
+        if (!_knock || _style == Style.Blast) return;
+        // 2026-11-10: how far the hips went in the last step beyond what the speed they were left with accounts for
+        _stepJump = _prevHipsSet ? (pelvis.position - _prevHipsPos - _prevHipsVel * dt).magnitude : 0f;
+        float m = 0f;
+        Vector3 v = Vector3.zero;
+        foreach (var b in _bodies) { m += b.Rb.mass; v += b.Rb.velocity * b.Rb.mass; }
+        if (m <= 0f) return;
+        v /= m;
+        Vector3 flat = Flat3(v);
+        // 2026-11-10: 3.5 m/s is a run; a bot that stood still when it was hit staggers at 2.2 at most (it got up 5-10 m away at 3.5)
+        float speed = flat.magnitude, limit = Mathf.Max(2.2f, _runVel.magnitude * 1.1f);
+        if (pelvis.position.y < _groundY - 0.1f) limit = Mathf.Max(limit, 3.5f);   // 2026-11-10: below where it stood: going down stairs or a slope, which is faster
+        Vector3 keep = speed > limit ? flat * (limit / speed) : flat;
+        // 2026-11-10 (user: "scav just went flying"; log 17:56: whole body over the limit at 0.13 s, feet 0.6 m up at 0.27 s, got up
+        // 12.6 m away with no ground under it, and never a fall logged): held to 2.2 m/s sideways and 2.5 up for 3.5 s is still 12 m,
+        // so something pushed it the whole time and the limit only slowed the flight. WHAT pushed is not known. Until it is: nothing
+        // about a knockdown takes the whole body up faster than 1 m/s, and once its hips are 0.3 m above where they were when it
+        // was hit it does not rise at all (falling is untouched). What was fastest is logged, to find the push.
+        // 2026-11-10 20:3x (log: the limit held back bodies standing up from a crouch, five times in one raid): not while it gets up
+        bool rising = _pu != Pu.Off;
+        bool high = !rising && pelvis.position.y > _pelvisY0 + 0.3f;
+        float up = Mathf.Min(v.y, rising ? 2.5f : high ? 0f : 1f);
+        bool flung = speed > limit || v.y > (rising ? 2.5f : 1f);
+        if (high && _pu == Pu.Off) ProbeStart();   // 2026-11-10: ask the engine what it touches (DeathMotion.Probe.cs)
+        if (high && (v.y > 0.3f || _stepJump > 0.02f) && _riseLogs < 4 && _t >= _riseLogAt)
+        {
+            _riseLogs++;
+            _riseLogAt = _t + 0.4f;
+            Plugin.Log.LogWarning($"[EuphoriaStylePhysics] {Plugin.Clock} {_name}: hips moved {_stepJump * 100f:F1} cm in the last step beyond their speed (speed left {_prevHipsVel}, now {pelvis.velocity}), root at {transform.position}, {_probes.Count} probes");
+            int f1 = -1; float s1 = 0f;
+            for (int i = 0; i < _bodies.Count; i++) { float sp = _bodies[i].Rb.velocity.magnitude; if (sp > s1) { s1 = sp; f1 = i; } }
+            Plugin.Log.LogWarning($"[EuphoriaStylePhysics] {Plugin.Clock} {_name}: RISING at {v.y:F1} m/s, hips {pelvis.position.y - _pelvisY0:F2} m above where they were, at {_t:F2} s of its knockdown " +
+                $"(style {_style}, fight {_kbFight}, push-up {_pu}, fastest part {(f1 >= 0 ? _bodies[f1].Rb.name : "-")} at {s1:F1} m/s, hips at {pelvis.position}): held down");
+        }
+        if (flung && !_speedLogged)
+        {
+            _speedLogged = true;
+            Plugin.Log.LogWarning($"[EuphoriaStylePhysics] {_name}: whole body at {speed:F1} m/s (up {v.y:F1}) at {_t:F2} s of its knockdown, held to {limit:F1}");
+        }
+        // 2026-11-08 (log: Sova 15.6 m from where it stood with no sideways speed, arm at -9 m/s after 2.85 s; Hailstorm the same): a body falling
+        // that fast, that far under where it stood, is going through a floor or down a long drop. Logged to tell which.
+        if (!_fallLogged && v.y < -6f && pelvis.position.y < _groundY - 1f)
+        {
+            _fallLogged = true;
+            Plugin.Log.LogWarning($"[EuphoriaStylePhysics] {_name}: falling at {-v.y:F1} m/s, {_groundY - pelvis.position.y:F1} m below where it stood at {_t:F2} s of its knockdown");
+        }
+        if (_t > _dur && HeightAboveGround(pelvis.position) < 0.5f) keep *= Mathf.Exp(-4f * dt);   // lying: the ground stops it
+        Vector3 change = new Vector3(keep.x - v.x, up - v.y, keep.z - v.z);
+        foreach (var b in _bodies)
+        {
+            Vector3 rel = b.Rb.velocity - v;
+            if (rel.sqrMagnitude > 36f) rel = rel.normalized * 6f;   // a limb may swing, not fly off
+            b.Rb.velocity = v + change + rel;
+        }
+        _prevHipsPos = pelvis.position;
+        _prevHipsVel = pelvis.velocity;
+        _prevHipsSet = true;
+    }
+
     private bool OnFeet => !_knock && _t < _dur;   // 0.20.0: still in its time on its feet (rounds do not push it yet)
     private float _yieldUntil = -1f;
     private Vector3 _pushVel, _pushFrom, _hitDir, _hitV0;
@@ -683,6 +934,14 @@ internal sealed class DeathMotion : MonoBehaviour
     private void TakeHit(Rigidbody rb, Vector3 dir)
     {
         if (_knock) return;
+        // 0.21.2 (user: "stop the animation once its playing when theyre on the ground, if the player double taps them"): a round
+        // into a body playing a floor clip ends it: the muscles let go and the round's push lands on a limp body
+        if (_clip != null && _clip.Floor && _t >= _clipFrom)
+        {
+            Plugin.Log.LogInfo($"[EuphoriaStylePhysics] {_name}: shot again during floor clip {_clip.Name} at {ClipT:F1}/{_clip.Length:F1} s, goes limp");
+            _finishNow = true;
+            return;
+        }
         dir.y = 0f;
         if (dir.sqrMagnitude < 1e-6f) return;
         _hitDir = dir.normalized;
@@ -775,6 +1034,18 @@ internal sealed class DeathMotion : MonoBehaviour
             if (b.Rb == null) { _endReason = "a body part is gone"; return false; }   // dismemberment mod, or EFT removed the ragdoll
         var pelvis = _bodies[_pelvis].Rb;
         if (pelvis.isKinematic) { _endReason = "EFT stopped the corpse"; return false; }
+        KnockSpeedLimit(pelvis, dt);
+        FloorRescue(pelvis);
+        if (_instant)
+        {
+            // limp from the first frame: nothing of ours moves it, its parts are only kept out of each other and out of the ground
+            _t += dt;
+            if (_t < 0.5f) Hush();
+            if (Plugin.LimbsApart.Value) { KeepLimbsApart(dt); KeepOffGround(dt); }
+            if (_t < _limpTo) return true;
+            _endReason = "done";
+            return false;
+        }
         // 0.15.1 safety net: nothing we drive should move faster than a hard blast throw
         float cap = _style == Style.Blast ? 14f : 9f;
         foreach (var b in _bodies)
@@ -792,7 +1063,7 @@ internal sealed class DeathMotion : MonoBehaviour
         {
             // EFT starts a corpse at most 2 m/s; a runner keeps most of its run
             _momentumGiven = true;
-            if (_style == Style.Tumble || _style == Style.Airborne && _runVel.sqrMagnitude > 0.25f)
+            if (_style == Style.Tumble || (_style == Style.Airborne || _style == Style.Physical) && _runVel.sqrMagnitude > 0.25f)
                 foreach (var b in _bodies)
                     b.Rb.velocity = new Vector3(_runVel.x * 0.85f, b.Rb.velocity.y, _runVel.z * 0.85f);
             if (_style == Style.Blast && !_launched)
@@ -822,12 +1093,31 @@ internal sealed class DeathMotion : MonoBehaviour
         }
 
         _t += dt;
+        if (Plugin.LimbsApart.Value) { KeepLimbsApart(dt); KeepOffGround(dt); }
+        if (_limp) return _t < _limpTo;   // 2026-11-10: dead and limp, only its limbs and the ground are still watched (DeathMotion.Floor.cs)
+        if (Plugin.V2People.Value && Plugin.EuphoriaV2) KeepOffPeople(dt);   // 2026-11-10: not through other people (DeathMotion.People.cs)   // 2026-11-10: arms and legs out of each other (DeathMotion.Limbs.cs)
+        if (_pu != Pu.Off) return StepPushUp(dt, pelvis);   // 2026-11-09: getting up on its own muscles (DeathMotion.PushUp.cs)
+        if (KbFightOver(pelvis)) return false;
 
+        ClipAdvance(dt);   // 0.20.0: the floor clip's clock, slowed while the body lags
         float end = Mathf.Max(Mathf.Max(_dur + 0.5f, _throesTo), _lieHurt ? _hurtTo + 0.3f : 0f);
-        if (_t > end) { _endReason = "done"; return false; }
+        if (_t > end)
+        {
+            // 2026-11-10 (user: "idk how i feel about the turn over tbh, maybe they dont have to turn over? just make them like use
+            // their hands to get up off the ground if theyre on their back"): no turning over (RollToFront stays in DeathMotion.Roll.cs,
+            // unused); a body on its back sits up on its hands and stands from there (DeathMotion.PushUp.cs, _puBack).
+            _rolling = false;
+        }
+        if (_t > end && !_rolling)
+        {
+            if (PushUpStart()) return true;
+            _endReason = "done";
+            if (!_knock && !_remote && Plugin.LimbsApart.Value && Plugin.EuphoriaV2) { _limp = true; _limpTo = _t + 5f; return true; }
+            return false;
+        }
 
         float d = _dur;
-        float tone, support, kneel;
+        float tone, support, kneel, fold = 0f;
         switch (_style)
         {
             case Style.HeadLegsGo:
@@ -839,6 +1129,9 @@ internal sealed class DeathMotion : MonoBehaviour
                 tone = 1f - Smooth(_legsGoAt, d, _t);
                 support = 0.85f * (1f - Smooth(_legsGoAt, _legsGoAt + 0.08f, _t));
                 kneel = 0.4f * Smooth(0.1f, _legsGoAt, _t);
+                break;
+            case Style.Physical:
+                PhysicalTone(d, out tone, out support, out kneel, out fold);
                 break;
             case Style.Blast:
                 if (!_landed && _t > 0.25f && (_t > 2.5f || pelvis.velocity.y < 0.5f && HeightAboveGround(pelvis.position) < 0.45f)) Land();
@@ -859,6 +1152,17 @@ internal sealed class DeathMotion : MonoBehaviour
                 support = 0f;
                 kneel = 0f;
                 break;
+            case Style.Knock when _kb:
+                if (_kbFight)
+                {
+                    KbFightCurve(d, out tone, out support, out kneel);
+                    break;
+                }
+                // on its feet and stepping until its strength runs out; the knees stay straight enough to step on until then
+                tone = _t < d ? 1f - 0.35f * Smooth(_kbFallFrom, d, _t) : Mathf.Lerp(0.65f, 0f, Smooth(d, d + 0.25f, _t));
+                support = 0.9f * (1f - Smooth(_kbFallFrom, d, _t));
+                kneel = _kneelAmount * Smooth(_kbFallFrom, d, _t);
+                break;
             case Style.Tumble:
             case Style.Knock:
                 tone = _t < d ? 1f - 0.5f * Smooth(0f, d, _t) : Mathf.Lerp(0.5f, 0f, Smooth(d, d + 0.25f, _t));
@@ -873,10 +1177,17 @@ internal sealed class DeathMotion : MonoBehaviour
                 // 0.17.2 (user: still floaty): the support lets go by 0.55 d (was 0.75 d), so the knees give under real weight
                 support = 0.85f * (1f - (_style == Style.Slump ? Smooth(0.2f * d, 0.45f * d, _t) : Smooth(0.3f * d, 0.55f * d, _t)));
                 kneel = _kneelAmount * Smooth(0.15f * d, 0.6f * d, _t);
+                // 2026-11-08 (user: "make the deaths try the same steps as the knockdowns"): as there, the knees hold until its strength goes
+                if (DeathSteps) kneel = _kneelAmount * Smooth(0.6f * d, d, _t);
                 break;
         }
+        if (_v2) V2Tone(ref tone, ref support);   // 2026-11-06: Euphoria v2 only
+        if (!_knock && _lieHurt && !_floorTried && _t >= _hurtFrom) TryFloorClip(_hitPart);   // 0.20.0: a floor clip in place of the curl
         float hurt = _lieHurt ? Smooth(_hurtFrom, _hurtFrom + 0.5f, _t) * (1f - Smooth(_hurtTo - 1f, _hurtTo, _t)) : 0f;
         tone = Mathf.Max(tone, 0.3f * hurt);
+        if (_rolling) tone = Mathf.Max(tone, 0.55f * Plugin.MuscleScale.Value);   // turning over takes muscle
+        GroundLife(dt, hurt, pelvis);   // 2026-11-10: it shifts, works its legs and drags itself while it lies (DeathMotion.Ground.cs)
+        if (_lifeOn) tone = Mathf.Max(tone, (0.3f + 0.25f * _lifeJolt) * hurt);
         // 0.20.0: the lying-hurt pose was an offset on the STANDING pose of the moment of death, so on a body lying down the muscles
         // pulled it back toward standing (and threw bodies killed lying down). When lying hurt starts, the pose it actually landed in
         // is taken as the new rest pose; the curl moves around that from then on.
@@ -888,6 +1199,8 @@ internal sealed class DeathMotion : MonoBehaviour
         }
         _sitW = _sitFor > 0f ? Smooth(_sitFrom, _sitFrom + 0.9f, _t) * (1f - Smooth(_sitTo, _sitTo + 0.6f, _t)) : 0f;
         tone = Mathf.Max(tone, 0.65f * _sitW);
+        float clipW = ClipW();
+        if (clipW > 0f && _clip.Floor) tone = Mathf.Max(tone, 0.75f * clipW * ClipStrength());   // lifting limbs needs muscle
         tone *= Plugin.MuscleScale.Value;
 
         Vector3 fwd = Flat(pelvis.rotation * _fwdLocal);
@@ -897,6 +1210,7 @@ internal sealed class DeathMotion : MonoBehaviour
         float wnMax = 0.4f / dt;
 
         LookForWall(support);
+        if (_v2 && Plugin.V2Grip.Value) LookForGrip(support);   // 2026-11-06: Euphoria v2 grabs railings and edges (DeathMotion.Grip.cs)
         PlanArms(right, fwd, hurt);
 
         // per-region tone: a headshot ripple goes head first, then the spine, the legs last
@@ -909,11 +1223,22 @@ internal sealed class DeathMotion : MonoBehaviour
                 else if (b.Role is Role.Spine or Role.UpperL or Role.UpperR or Role.ForeL or Role.ForeR or Role.HandL or Role.HandR)
                     rt = 1f - Smooth(0.05f, 0.3f, _t);
             }
-            if (_style == Style.LegGives && IsLeg(b.Role, _legSide)) rt = 0.35f;
-            if (hurt > 0f && ArmOf(b.Role) >= 0) rt *= 1f - hurt;   // no rifle-hold pose on the ground; an arm with a goal gets its own strength
+            if (_style == Style.LegGives && IsLeg(b.Role, _legSide)) rt = _v2 ? V2InjuredLeg() : 0.35f;
+            if (_kb && _legSide != 0 && IsLeg(b.Role, _legSide)) rt = Mathf.Lerp(1f, 0.5f, Smooth(0.1f, 0.4f, _t));   // the shot leg goes weak
+            if ((_kb || DeathSteps) && _stepLeg >= 0 && IsLeg(b.Role, _stepLeg == 0 ? -1 : 1)) rt *= 0.6f;   // 2026-11-10: was 0.25 (out of the step's way); its pose is the step's own now (SwingPose)
+            if (_style == Style.Physical)
+            {
+                // a headshot: the head goes at once, the rest follows within a few tenths; a leg hit: that leg goes first
+                if (_physHead && b.Role is Role.Head or Role.Neck) rt = 0f;
+                if (_legSide != 0 && IsLeg(b.Role, _legSide)) rt = Mathf.Lerp(1f, 0.25f, Smooth(0f, 0.35f * _dur, _t));
+            }
+            if (_v2) rt *= V2RegionTone(b, support);
+            if (hurt > 0f && ArmOf(b.Role) >= 0 && clipW < 0.5f) rt *= 1f - hurt;   // no rifle-hold pose on the ground; an arm with a goal gets its own strength
             if (_t < b.RelaxTo) rt *= 0.3f;   // 0.17.5: the part a round just hit goes with it for a moment
             b.Tone = rt;
         }
+
+        if (_v2) { V2Kick(); V2Measure(); }   // 2026-11-06: Euphoria v2 only
 
         // muscles: torque between each body and its parent toward the target pose
         for (int i = 0; i < _bodies.Count; i++)
@@ -921,29 +1246,61 @@ internal sealed class DeathMotion : MonoBehaviour
             var b = _bodies[i];
             if (b.Parent < 0) continue;
             float k = tone * b.Tone;
+            // 2026-11-10 (user: "the head dangles too much when theyre knocked down, its as if theyre dead i think thats what feels
+            // weird"): a knocked-down bot is alive, but its neck had the same strength as the rest of a body lying hurt (0.3 x Muscle
+            // strength, about a tenth), so its head hung and rolled like a corpse's. Its head and neck are held (0.75, whatever the
+            // setting), except for the moment after a round hits them.
+            if (_knock && b.Role is Role.Head or Role.Neck) k = Mathf.Max(k, _t < b.RelaxTo ? 0.25f : 0.75f);
             var p = _bodies[b.Parent];
             Quaternion des = p.Rb.rotation * (_groundSnapped ? b.RelGround : b.Rel0);
             // lying hurt, the standing knee bend fades out and the curl (around the body's own right axis) takes over
             // on the landed pose the knee bend is already in it, and the curl is half (it is added to how it already lies)
             if (!_groundSnapped) des = Extra(b.Role, kneel * (1f - hurt), right) * des;
-            if (hurt > 0f) des = Curl(b.Role, hurt * _curl * (1f - _sitW) * (_groundSnapped ? 0.5f : 1f), bodyRight) * des;
+            if (hurt > 0f) des = Curl(b.Role, hurt * _curl * LifeCurl(b.Role) * (1f - _sitW) * (_groundSnapped ? 0.5f : 1f), bodyRight) * des;
             if (_sitW > 0f) des = SitPose(b.Role, _sitW, bodyRight) * des;
             if (_style == Style.Blast && !_landed) des = Curl(b.Role, 0.5f, bodyRight) * des;   // balled up in the air
+            if (BalanceOn && _stepLeg >= 0 && IsLeg(b.Role, _stepLeg == 0 ? -1 : 1)) des = SwingPose(b.Role, bodyRight) * des;
+            // 2026-11-10: on its feet under the balance controller the thighs are held 7 degrees out each (knees apart, not together)
+            if (BalanceOn && support > 0.25f && b.Role is Role.ThighL or Role.ThighR)
+                des = Quaternion.AngleAxis(b.Role == Role.ThighR ? 7f : -7f, fwd) * des;
             int arm = ArmOf(b.Role);
-            if (arm >= 0 && _arms[arm].Goal != Goal.None) des = Reach(b, _arms[arm], des, right, fwd, ref k);
-            if (b.Role == Role.Head && _hasShooter && Plugin.LookAtShooter.Value && _style != Style.HeadRipple && _style != Style.HeadLegsGo)
+            bool clipped = clipW > 0.5f;   // 0.20.0: the floor clip moves the hands, legs and head itself
+            if (clipW > 0f) des = ClipDes(i, des, clipW);
+            if (!clipped && arm >= 0 && _arms[arm].Goal != Goal.None) des = Reach(b, _arms[arm], des, right, fwd, ref k);
+            if (!clipped && b.Role == Role.Head && _hasShooter && Plugin.LookAtShooter.Value && _style != Style.HeadRipple && _style != Style.HeadLegsGo)
                 des = LookAtShooter(b, des, Mathf.Max(hurt, _sitW));
             if (k <= 0.001f) continue;
             float wn = Mathf.Min(b.Wn * Mathf.Sqrt(k), wnMax);
             Vector3 err = RotErr(des, b.Rb.rotation);
             Vector3 wRel = b.Rb.angularVelocity - p.Rb.angularVelocity;
+            // 2026-11-09: "Muscle maths v2 (test)" (DeathMotion.Muscles.cs); the old maths below when it is off
+            bool carries = clipW > 0.3f && (arm >= 0 || b.Role is Role.ThighL or Role.ThighR or Role.CalfL or Role.CalfR)
+                           || arm >= 0 && _arms[arm].Goal != Goal.None && _arms[arm].W > 0f;
+            if (Plugin.MuscleMathsV2.Value && MuscleTorque(i, err, wRel, b.Wn * Mathf.Sqrt(k), dt, carries, 400f, out Vector3 tau2))
+            {
+                if (carries)
+                {
+                    bool clipSwing = clipW > 0.3f && (arm >= 0 || b.Role is Role.ThighL or Role.ThighR or Role.CalfL or Role.CalfR);
+                    tau2 = Vector3.ClampMagnitude(tau2, clipSwing ? 120f * Mathf.Max(1f, _clipS) : 60f);
+                    if (clipSwing)
+                    {
+                        Subtree(i, out float cm, out Vector3 ccom);
+                        tau2 += Vector3.ClampMagnitude(-Vector3.Cross(ccom - b.Rb.position, Physics.gravity * cm), 100f) * (clipW * ClipStrength());
+                    }
+                }
+                b.Rb.AddTorque(tau2);
+                p.Rb.AddTorque(-tau2);
+                continue;
+            }
             float inertia = Inertia(b.Rb);
             // 0.17.5 (bodies vibrating): the torque turns the parent back as well, so the damping per step is 2 wn dt (1 + I_child /
             // I_parent); held under 0.8 so a limb on a light parent (a calf on a thigh, the head) cannot flip its spin every step.
             float wd = Mathf.Min(wn, 0.4f / (dt * (1f + inertia / Mathf.Max(Inertia(p.Rb), 1e-5f))));
             Vector3 alpha = Vector3.ClampMagnitude(wn * wn * err - 2f * wd * wRel, 400f);
             Vector3 tau;
-            if (arm >= 0 && _arms[arm].Goal != Goal.None && _arms[arm].W > 0f)
+            // a clip-driven limb swings everything below it (a leg kicking, an arm reaching up): sized for that, like a reach
+            bool swing = clipW > 0.3f && (arm >= 0 || b.Role is Role.ThighL or Role.ThighR or Role.CalfL or Role.CalfR);
+            if (swing || arm >= 0 && _arms[arm].Goal != Goal.None && _arms[arm].W > 0f)
             {
                 // 0.6.3 (user: no hands on wounds or walls seen): a reaching arm is sized for everything it swings (forearm, hand)
                 // and holds that weight against gravity; sized for the one body alone it could not lift the arm at all.
@@ -957,7 +1314,14 @@ internal sealed class DeathMotion : MonoBehaviour
                 float own = Inertia(b.Rb);
                 float damp = Mathf.Min(2f * wn * inertia, 0.8f * own / dt);
                 float stiff = Mathf.Min(wn * wn * inertia, 0.3f * own / (dt * dt));
-                tau = Vector3.ClampMagnitude(stiff * err - damp * wRel, 60f);
+                // 0.21.2: a stronger clip setting lifts the cap of the limbs it drives too
+                tau = Vector3.ClampMagnitude(stiff * err - damp * wRel, swing ? 120f * Mathf.Max(1f, _clipS) : 60f);
+                // 0.20.0 (user: the floor clip animations are weak; log: limbs 33-70 deg off the clip, thighs and arms worst): the capped
+                // muscle could not lift a limb against its weight (a whole leg sagged ~30 deg before it balanced), and the hand pull that
+                // carries an arm is off during a clip. A limb a floor clip moves now has the weight of everything below its joint held by
+                // a steady torque (no step-to-step flip, so the caps above stay), fading out with the clip.
+                float hold = clipW > 0.3f && (arm >= 0 || b.Role is Role.ThighL or Role.ThighR or Role.CalfL or Role.CalfR) ? clipW * ClipStrength() : 0f;
+                if (hold > 0f) tau += Vector3.ClampMagnitude(-Vector3.Cross(r, Physics.gravity * m), 100f) * hold;
             }
             else tau = alpha * inertia;
             b.Rb.AddTorque(tau);
@@ -970,7 +1334,9 @@ internal sealed class DeathMotion : MonoBehaviour
             float g = -Physics.gravity.y;
             float gap = FootGap();
             // 0.25 m: a kneeling body lifts its ankle bones (heels up), which is not leaving the ground
-            _contact = Mathf.MoveTowards(_contact, gap < 0.25f ? 1f : 0f, dt * (gap < 0.25f ? 4f : 12f));
+            // 2026-11-08 (log: "feet off the ground (0.36 m) at 0.16 s"): a bot hit mid stride has a foot up; that is no reason to let go yet
+            float gapOk = (_kb || DeathSteps) && _t < 0.4f ? 0.5f : 0.25f;
+            _contact = Mathf.MoveTowards(_contact, gap < gapOk ? 1f : 0f, dt * (gap < gapOk ? 4f : 12f));
             if (_contact < 0.5f && !_loggedNoContact)
             {
                 _loggedNoContact = true;
@@ -982,18 +1348,23 @@ internal sealed class DeathMotion : MonoBehaviour
             float vy = pelvis.velocity.y;
             float fy = _mass * (g * 0.65f + 70f * (yT - pelvis.position.y) - 14f * vy);   // 0.17.2: 0.8 g was floaty
             fy = Mathf.Clamp(fy, 0f, 2f * _mass * g) * support;
-            pelvis.AddForce(Vector3.up * fy);
+            // 2026-11-07: V3 stands on its own balance controller (DeathMotion.Balance.cs): the lift goes through the legs there
+            if (BalanceOn) _balFy = fy;
+            else if (LegStruts) LegLift(pelvis, fy);
+            else pelvis.AddForce(Vector3.up * fy);
 
             float give = _t < _yieldUntil ? 0.4f : 1f;   // 0.17.5: the trunk tips with a hit before it is held up again
             Upright(pelvis, pelvis.rotation * _pelvisUpLocal, Vector3.up, support * give, wnMax, 0.5f * _mass);
             var chest = _bodies[_chest].Rb;
-            Vector3 chestUp = Quaternion.AngleAxis(_leanMax * kneel, right) * Vector3.up;
-            if (_style == Style.LegGives) chestUp = Quaternion.AngleAxis(-12f * _legSide * kneel, fwd) * chestUp;
+            Vector3 chestUp = Quaternion.AngleAxis(_leanMax * Mathf.Max(kneel, fold), right) * Vector3.up;   // fold: hunched over a torso wound
+            if (_style == Style.LegGives || _style == Style.Physical && _legSide != 0) chestUp = Quaternion.AngleAxis(-12f * _legSide * kneel, fwd) * chestUp;
             if (_wallArm >= 0) chestUp = Vector3.Slerp(chestUp, (Vector3.up - 0.35f * _wallNormal).normalized, 0.5f);   // lean on the wall
             Upright(chest, chest.rotation * _chestUpLocal, chestUp, support * give, wnMax, 0.3f * _mass);
 
             // stumble the way the round pushed it (or the run carried it); a wall stops the part going into it
-            float env = _style == Style.Tumble ? 1f : 1f - Smooth(0.3f * _dur, 0.7f * _dur, _t);
+            // a Physical death: the round's push lasts its own ~0.8 s whatever the strength, then balance has to stop it
+            // (v2: the push lasts longer, ~1.3 s, so the stagger carries on for several steps)
+            float env = _style == Style.Tumble ? 1f : _style == Style.Physical ? 1f - (_v2 ? Smooth(0.25f, 1.0f, _t) : Smooth(0.15f, 0.8f, _t)) : 1f - Smooth(0.3f * _dur, 0.7f * _dur, _t);
             Vector3 vT = _stumbleDir * (_stumbleSpeed * env);
             if (_wallArm >= 0)
             {
@@ -1019,26 +1390,44 @@ internal sealed class DeathMotion : MonoBehaviour
             else if (_pushVel != Vector3.zero) _pushVel = _pushVel.sqrMagnitude < 1e-4f ? Vector3.zero : _pushVel * Mathf.Exp(-dt / 0.6f);
             vT += _pushVel;
             Vector3 fh = Vector3.ClampMagnitude(_mass * 4f * (vT - vH), _mass * 6f) * support;
-            pelvis.AddForce(fh);
+            if (BalanceOn) { _balWantV = vT; Balance(pelvis, _balFy, support, dt); }   // the stumble is where it wants to step, not a drag on the hips
+            else if (LegStruts) LegDrive(pelvis, fh);
+            else pelvis.AddForce(fh);
+            _lastSupport = support;
+            _lastSpeed = vH.magnitude;
 
-            if (Plugin.Stepping.Value && _style != Style.Tumble) CatchStep(dt, pelvis, vH, right, support);
+            if (Plugin.Stepping.Value && _style != Style.Tumble && !_v2NoSteps && !BalanceOn) CatchStep(dt, pelvis, vH, right, support);
         }
         // 0.17.5: CatchStep only runs while the hand holds; a step it began and could not finish stayed half done
         else if (_stepLeg >= 0) _stepLeg = -1;
 
         if (_sitW > 0.001f) HoldSitting(pelvis, wnMax);
         if (_knock && !_remote && _sitW < 0.1f && Plugin.KnockdownRollOver.Value) RollOver(wnMax);
-        PullHands(dt);
+        if (clipW > 0f) ClipGuide(dt, clipW * ClipStrength(), wnMax);   // 0.20.0: turns the trunk and draws the hips the clip's way
+        if (clipW < 0.5f) PullHands(dt);
+        if (_v2) StepGrip();
+        if ((_v2 || _kb) && Plugin.V2PlantFeet.Value) PlantFeet(_lastSupport);   // 2026-11-06: no skating (DeathMotion.Grip.cs)
         if (_throesTo > 0f && _t >= _throesFrom && _t < _throesTo) Twitch();
-        if (_knock && hurt > 0.3f && _sitW < 0.1f && _roll != 1 && Plugin.KnockdownWrithe.Value) Writhe(bodyRight);
+        if (_knock && hurt > 0.3f && _sitW < 0.1f && _roll != 1 && Plugin.KnockdownWrithe.Value && !_lifeOn) Writhe(bodyRight);
         return true;
+    }
+
+    // 2026-11-08 (user screenshot: a hand sunk into the chest): Euphoria v2's hand on the wound rests on the visible body, not on the
+    // thinner hit collider (JointGuard.Trunk)
+    private Vector3 ClearOfTrunk(Vector3 target)
+    {
+        if (!Plugin.EuphoriaV2 || !Plugin.HandsOutOfBody.Value || _chest < 0 || _pelvis < 0 || !_arms[0].Ok || !_arms[1].Ok) return target;
+        Vector3 chest = _bodies[_chest].Rb.position;
+        Vector3 top = _head >= 0 ? Vector3.Lerp(chest, _bodies[_head].Rb.position, 0.5f) : chest;
+        if (!JointGuard.Trunk.Make(_bodies[_pelvis].Rb.position, top, _bodies[_arms[0].Up].Rb.position, _bodies[_arms[1].Up].Rb.position, out var trunk)) return target;
+        return trunk.Inside(target, JointGuard.PalmHalfWidth, JointGuard.PalmHalfDepth, out var n, out float depth) ? target + n * depth : target;
     }
 
     // Bent knees, hips, a curled spine and a dropping head as the body kneels (world rotations put before the hold pose).
     private Quaternion Extra(Role role, float kneel, Vector3 right)
     {
         float knee = 95f * kneel, hip = -55f * kneel;
-        if (_style == Style.LegGives)
+        if (_style == Style.LegGives || _style == Style.Physical && _legSide != 0)
         {
             float fast = Smooth(0f, 0.18f, _t);
             if (IsLeg(role, _legSide)) { knee = Mathf.Max(knee, 75f * fast); hip = Mathf.Min(hip, -35f * fast); }
@@ -1058,6 +1447,10 @@ internal sealed class DeathMotion : MonoBehaviour
     // Every 0.1 s while the body is still held up: a wall within reach in front or to the side gets a hand on it.
     private void LookForWall(float support)
     {
+        // 2026-11-10 (user: "if its not needed in v2 why is it on when we're on v2 ... it should only be on for people who prefer v1"):
+        // Euphoria v2 has the grab (DeathMotion.Grip.cs) for this. Raid log on v2: a wall hand on most deaths, at walls 1.1-1.4 m away,
+        // ending 48-91 cm short: an arm held out at nothing. Off under v2 whatever the setting says (deaths and knockdowns).
+        if (Plugin.V2Extras) return;
         if (!Plugin.WallBrace.Value || _wallArm >= 0 || _t < _nextWallLook || support < 0.25f || _style == Style.HeadLegsGo) return;
         _nextWallLook = _t + 0.1f;
         var chest = _bodies[_chest].Rb;
@@ -1099,8 +1492,8 @@ internal sealed class DeathMotion : MonoBehaviour
         }
         float side = Vector3.Dot(bestHit.point - from, Vector3.Cross(Vector3.up, Flat(_bodies[_pelvis].Rb.rotation * _fwdLocal)));
         int arm = side >= 0f ? 1 : 0;
-        if (arm == _woundArm || arm == _woundArm2 || !_arms[arm].Ok) arm = 1 - arm;
-        if (arm == _woundArm || arm == _woundArm2 || !_arms[arm].Ok) return;
+        if (arm == _woundArm || arm == _woundArm2 || arm == _gripArm || !_arms[arm].Ok) arm = 1 - arm;
+        if (arm == _woundArm || arm == _woundArm2 || arm == _gripArm || !_arms[arm].Ok) return;
         _wallArm = arm;
         _wallPoint = bestHit.point;
         _wallTop = top;
@@ -1110,6 +1503,35 @@ internal sealed class DeathMotion : MonoBehaviour
         _wallAt = _t;
         Plugin.Log.LogInfo($"[EuphoriaStylePhysics] {_name}: {(arm == 0 ? "left" : "right")} hand on {(top ? "low cover" : "a wall")} {(top ? best : bestHit.distance):F2} m away " +
                            $"({bestHit.collider.name}) at {_t:F2} s");
+    }
+
+    // 2026-11-10 (user's clip, last death: "it was ok til his hand just started flopping like that"; log: Stagger, stomach wound, hand
+    // R on it, lying on its front against a barrel, "limbs kept apart 260 steps"): a body lying ON its wound kept sending its hand to
+    // it for the whole 6 s it lay hurt. The hand cannot get there (the ground and its own trunk are in the way, and the hands are
+    // kept out of the trunk), so the arm went up over the back and was thrown out and pulled in again and again. A hand that has
+    // not reached the wound for 0.7 s on the ground, or whose wound is against the ground, gives the wound up for good and rests.
+    private readonly float[] _woundStuck = new float[2], _woundOff = new float[2];
+    private readonly bool[] _woundGaveUp = new bool[2];
+
+    private void WoundReach(Arm a, int i)
+    {
+        float dt = Time.fixedDeltaTime;
+        if (!_woundGaveUp[i] && _pelvis >= 0 && HeightAboveGround(_bodies[_pelvis].Rb.position) < 0.45f)
+        {
+            Vector3 e = _bodies[a.Fore].Rb.position;
+            Vector3 h = a.Palm != null ? a.Palm.position : e + (e - _bodies[a.Up].Rb.position).normalized * a.ForeLen;
+            bool buried = HeightAboveGround(a.Target) < 0.1f;
+            bool far = Vector3.Distance(h, a.Target) > 0.2f;
+            _woundStuck[i] = buried || far ? _woundStuck[i] + dt : Mathf.Max(0f, _woundStuck[i] - 2f * dt);
+            if (_woundStuck[i] > (buried ? 0.3f : 0.7f))
+            {
+                _woundGaveUp[i] = true;
+                Plugin.Log.LogInfo($"[EuphoriaStylePhysics] {_name}: {(i == 0 ? "left" : "right")} hand gives the wound up at {_t:F2} s ({(buried ? "it lies on it" : "cannot reach it")})");
+            }
+        }
+        if (_woundGaveUp[i]) _woundOff[i] = Mathf.Min(1f, _woundOff[i] + dt / 0.4f);
+        a.W *= 1f - _woundOff[i];
+        if (a.W <= 0.01f) { a.Goal = Goal.None; a.W = 0f; }
     }
 
     private void PlanArms(Vector3 right, Vector3 fwd, float hurt)
@@ -1132,6 +1554,15 @@ internal sealed class DeathMotion : MonoBehaviour
                 a.W = _sitW;
                 continue;
             }
+            if (_style == Style.Physical && i == _flingArm && _t < _flingTo)
+            {
+                // the reflex at the hit: the arm on that side flings out wide (the gun arm thrown sideways)
+                var chestRb = _bodies[_chest].Rb;
+                a.Goal = Goal.Guard;
+                a.Target = chestRb.position + bodyRightNow() * (0.75f * a.Side) + Vector3.up * (_v2 ? 0.3f : 0.1f) + _stumbleDir * 0.15f;
+                a.W = Smooth(0f, 0.05f, _t) * (1f - Smooth(_flingTo - 0.12f, _flingTo, _t));
+                continue;
+            }
             if (_style == Style.Blast && !_landed)
             {
                 // hands up in front of the face while it flies
@@ -1141,6 +1572,14 @@ internal sealed class DeathMotion : MonoBehaviour
                 a.Goal = Goal.Guard;
                 a.Target = headRb.position + face.normalized * 0.22f + bodyRightNow() * (0.1f * a.Side);
                 a.W = 0.8f;
+                continue;
+            }
+            if (_v2 && i == _gripArm && !_gripDone)
+            {
+                // reaching for the railing or edge, then holding it (the joint carries the weight; the pull keeps the hand on it)
+                a.Goal = Goal.Wall;
+                a.Target = GripPoint();
+                a.W = 1f;
                 continue;
             }
             if (i == _wallArm)
@@ -1159,7 +1598,7 @@ internal sealed class DeathMotion : MonoBehaviour
                 Vector3 wound = _woundBody.transform.TransformPoint(_woundLocal);
                 Vector3 outward = wound - _woundBody.worldCenterOfMass;
                 a.Goal = Goal.Wound;
-                a.Target = wound + right * (0.08f * a.Side) + (outward.sqrMagnitude > 1e-6f ? outward.normalized * 0.06f : Vector3.zero);
+                a.Target = ClearOfTrunk(wound + right * (0.08f * a.Side) + (outward.sqrMagnitude > 1e-6f ? outward.normalized * 0.06f : Vector3.zero));
                 a.W = Mathf.Max(Smooth(0.15f, 0.5f, _t) * (1f - Smooth(_dur + 0.3f, _dur + 1.0f, _t)), hurt);
             }
             else if (i == _woundArm && _woundBody != null)
@@ -1167,12 +1606,24 @@ internal sealed class DeathMotion : MonoBehaviour
                 Vector3 wound = _woundBody.transform.TransformPoint(_woundLocal);
                 Vector3 outward = wound - _woundBody.worldCenterOfMass;
                 a.Goal = Goal.Wound;
-                a.Target = wound + (outward.sqrMagnitude > 1e-6f ? outward.normalized * 0.05f : Vector3.zero);
+                a.Target = ClearOfTrunk(wound + (outward.sqrMagnitude > 1e-6f ? outward.normalized * 0.05f : Vector3.zero));
                 // 0.12.1 (user: hands on wounds not noticed): the hand gets there sooner and stays while it lies hurt
                 // 0.16.0 (user: never noticed a hand on a wound): it stays on the wound through the fall, not only while standing
-                a.W = Mathf.Max(Smooth(0.03f, 0.25f, _t) * (1f - Smooth(_dur + 0.3f, _dur + 1.0f, _t)), hurt);
+                // (Physical: the arm that flung out comes in to the wound after the fling)
+                float handFrom = _style == Style.Physical && i == _flingArm ? _flingTo : 0.03f;
+                a.W = Mathf.Max(Smooth(handFrom, handFrom + 0.22f, _t) * (1f - Smooth(_dur + 0.3f, _dur + 1.0f, _t)), hurt);
             }
+            if (a.Goal == Goal.Wound) WoundReach(a, i);
+            if (_rolling) RollArm(a, i);
             if (a.Goal == Goal.None || a.W <= 0f) BraceGround(a, right, fwd);
+            if (_style == Style.Physical && (a.Goal == Goal.None || a.W <= 0f) && _t >= _flingTo && _lastSupport > 0.3f && _lastSpeed > 0.4f)
+            {
+                // stepping to keep its feet: the free arm goes out to the side for balance
+                var chestRb = _bodies[_chest].Rb;
+                a.Goal = Goal.Guard;
+                a.Target = chestRb.position + bodyRightNow() * (0.55f * a.Side) - Vector3.up * 0.15f;
+                a.W = (_v2 ? 0.85f : 0.45f) * Mathf.Clamp01((_lastSpeed - 0.4f) * 2f) * Mathf.Clamp01((_lastSupport - 0.3f) * 3f);
+            }
             if ((a.Goal == Goal.None || a.W <= 0f) && hurt > 0f && i == ReachOutArm()) ReachOut(a, hurt);
             if (a.Goal != Goal.None && a.W > 0.6f)
             {
@@ -1452,7 +1903,9 @@ internal sealed class DeathMotion : MonoBehaviour
             _stepRest -= dt;
             if (_stepRest > 0f || support < 0.35f) return;
             float offL = Flat3(_ankleL.position - under).magnitude, offR = Flat3(_ankleR.position - under).magnitude;
-            if (Mathf.Max(offL, offR) < Mathf.Lerp(0.28f, 0.2f, Mathf.InverseLerp(1f, 3.5f, vH.magnitude))) return;   // fast: step sooner
+            // 2026-11-06: Euphoria v2 steps sooner (staggerFall predicts where to step instead of waiting for the feet to trail)
+            float stepAt = Mathf.Lerp(0.28f, 0.2f, Mathf.InverseLerp(1f, 3.5f, vH.magnitude)) * (_v2 ? 0.65f : 1f);
+            if (Mathf.Max(offL, offR) < stepAt) return;   // fast: step sooner
             _stepLeg = offL > offR ? 0 : 1;
             _stepT = 0f;
             // 0.17.5 (high Stumble values looked like sliding back): a fast push takes quicker, longer, stronger steps, aimed where
@@ -1475,7 +1928,8 @@ internal sealed class DeathMotion : MonoBehaviour
         if (_stepT >= _stepSwing)
         {
             _stepLeg = -1;
-            _stepRest = Mathf.Lerp(0.08f, 0.02f, _stepFast);
+            _stepsDone++;   // 2026-11-06: Euphoria v2 weakens the legs per step (unused otherwise)
+            _stepRest = Mathf.Lerp(0.08f, 0.02f, _stepFast) * (_v2 ? 0.5f : 1f);
         }
     }
 
@@ -1516,12 +1970,14 @@ internal sealed class DeathMotion : MonoBehaviour
     private void Writhe(Vector3 bodyRight)
     {
         if (_t < _writheNext) return;
-        _writheNext = _t + Rand(0.7f, 1.3f);
+        // 2026-11-08 (user: "they also shake alot when theyre down"): a kick to the hips about once a second, for as long as it lies, read
+        // as shaking. Rarer and softer: now a slow shift of weight every 2-4 s.
+        _writheNext = _t + Rand(2f, 4f);
         var pelvis = _bodies[_pelvis].Rb;
         Vector3 along = pelvis.rotation * _pelvisUpLocal;   // the body's long axis, lying or not
-        pelvis.AddTorque(along * ((_rnd.Next(2) == 0 ? -1f : 1f) * Rand(0.8f, 1.5f)), ForceMode.VelocityChange);
+        pelvis.AddTorque(along * ((_rnd.Next(2) == 0 ? -1f : 1f) * Rand(0.3f, 0.6f)), ForceMode.VelocityChange);
         int thigh = _rnd.Next(2) == 0 ? _thighL : _thighR;
-        if (thigh >= 0) _bodies[thigh].Rb.AddTorque(bodyRight * -Rand(1f, 2f), ForceMode.VelocityChange);
+        if (thigh >= 0) _bodies[thigh].Rb.AddTorque(bodyRight * -Rand(0.5f, 1f), ForceMode.VelocityChange);
     }
 
     private static readonly List<Body> TwitchCandidates = new List<Body>();

@@ -24,17 +24,58 @@ internal static class CorpseWake
         public bool Near;
         public Rigidbody Pelvis;   // 0.17.5: the body can lie metres from the corpse root
         public bool Failed;        // 0.20.1: waking or rebuilding this corpse threw; left to EFT from then on
+        // 2026-11-06 (user screenshot: Tagilla's right arm stretched metres across the floor; log: woken and rebuilt 7 times, then
+        // "some of its joints are already gone"): each body part's place on its parent bone, to put a loose part back
+        public readonly Dictionary<Transform, (Vector3 pos, Quaternion rot)> Rest = new Dictionary<Transform, (Vector3, Quaternion)>();
+        public int Pinned;
     }
 
     private static readonly List<Entry> Corpses = new List<Entry>();
     private static readonly Dictionary<Corpse, Entry> ByCorpse = new Dictionary<Corpse, Entry>();
     private static float _next;
-    private static int _awake, _wakes, _rebuilds, _errors;
+    private static int _awake, _wakes, _rebuilds, _errors, _pinErrors, _pinned;
+
+    // 2026-11-06: a body part that is moving but has lost its joint (EFT taking the corpse apart, a rebuild caught half way) is free:
+    // it slides off and the skin stretches after it. Such a part is frozen, put back on its parent bone where it was at death, and
+    // stays frozen; EFT removes it with the rest. Corpses left to EFT (Failed) are checked too: that is where it happened. The
+    // dying motion's bodies are never touched (they always have their joints).
+    private static void PinLoose(Entry e)
+    {
+        var rag = e.Corpse.Ragdoll;
+        if (rag?._rigidbodySpawners == null || e.Corpse.GetComponent<DeathMotion>() != null) return;
+        foreach (var sp in rag._rigidbodySpawners)
+        {
+            if (sp == null) continue;
+            // 2026-11-12 (tester clip: limbs stretched into spikes, no Rupture; log: 11 parts "with no physics body" at settle, then
+            // "some of its joints are already gone"): the spawner can lose track of its rigidbody while the component is still on
+            // the bone, moving and jointless. Nothing else ever freezes such a part (EFT's settle sees null), so it is looked up here.
+            var rb = sp.Rigidbody != null ? sp.Rigidbody : sp.GetComponent<Rigidbody>();
+            if (rb == null || rb.isKinematic) continue;
+            var t = sp.transform;
+            if (t.name.IndexOf("Pelvis", StringComparison.OrdinalIgnoreCase) >= 0) continue;   // the root part has no joint
+            var j = rb.GetComponent<Joint>();
+            if (j != null && j.connectedBody != null) continue;
+            rb.velocity = Vector3.zero;
+            rb.angularVelocity = Vector3.zero;
+            rb.isKinematic = true;
+            if (e.Rest.TryGetValue(t, out var rest))
+            {
+                t.localPosition = rest.pos;
+                t.localRotation = rest.rot;
+            }
+            e.Pinned++;
+            if (++_pinned <= 10 || Plugin.VerboseLog.Value)
+                Plugin.Log.LogInfo($"[EuphoriaStylePhysics] corpse of {e.Name}: {t.name} had lost its joint and was sliding off, put back on its bone and frozen ({_pinned} so far)");
+        }
+    }
 
     internal static void Track(Corpse corpse, string name)
     {
         if (corpse == null || corpse.Ragdoll == null || ByCorpse.ContainsKey(corpse)) return;
         var e = new Entry { Corpse = corpse, Name = name };
+        if (corpse.Ragdoll._rigidbodySpawners != null)
+            foreach (var sp in corpse.Ragdoll._rigidbodySpawners)
+                if (sp != null) e.Rest[sp.transform] = (sp.transform.localPosition, sp.transform.localRotation);
         Corpses.Add(e);
         ByCorpse[corpse] = e;
         SmoothCollisions(corpse.Ragdoll);
@@ -118,8 +159,9 @@ internal static class CorpseWake
                     Corpses.RemoveAt(i);
                     continue;
                 }
-                if (e.Failed) continue;
                 if (CorpseLeases.IsLeased(e.Corpse)) { e.Near = false; continue; }   // another mod has it (CorpseLeaseV1)
+                try { PinLoose(e); } catch (Exception ex) { if (_pinErrors++ < 5) Plugin.Log.LogWarning($"[EuphoriaStylePhysics] loose part check on {e.Name} failed: {ex.Message}"); }
+                if (e.Failed) continue;
                 try { TickOne(e, on, always, r, at); }
                 catch (Exception ex)
                 {
@@ -272,7 +314,12 @@ internal static class CorpseWake
         // 2026-11-04 (user: a Black Division body's arm stretched when dragged; log: woken 4 times while EFT was taking it apart;
         // a friend's HollywoodFX log the same): EFT takes a corpse apart joints first, one per frame, then the bodies. Woken in
         // between, the loose parts fell away and dragged the skin into spikes. Only a corpse with every joint whole is woken.
-        if (!JointsWhole(rag)) throw new InvalidOperationException("some of its joints are already gone (EFT was taking it apart)");
+        // 2026-11-12: frozen first, as Rebuild does: a corpse left to EFT here could keep dynamic parts with no joint (spikes)
+        if (!JointsWhole(rag))
+        {
+            FreezeAll(rag);
+            throw new InvalidOperationException("some of its joints are already gone (EFT was taking it apart)");
+        }
         foreach (var s in rag._rigidbodySpawners)
         {
             var rb = s != null ? s.Rigidbody : null;
