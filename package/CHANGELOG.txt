@@ -11,7 +11,7 @@ NEW
   - Downed bots do not heal, use stims, throw grenades, jump or reload; with BigBrain they also stop moving.
   - Damage adds up over a few seconds for a knockdown ("Damage adds up over").
   - Time on the ground can be set up to 60 / 120 s. "Stay down with a bad leg" is removed.
-  - "Corpse time limit (s)" (5. Corpses, 300): this long after a death the corpse is frozen for good and costs no
+  - "Corpse time limit (s)" (5. Corpses, 120): this long after a death the corpse is frozen for good and costs no
     more physics. It can still be looted. Also applies with "Never freeze corpses" on. 0 = no limit.
 
 BETTER

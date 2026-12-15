@@ -327,7 +327,7 @@ public sealed class Plugin : BaseUnityPlugin
             "Every corpse stays a ragdoll until \"Corpse time limit (s)\" is up, however far away (distance and cap above ignored). A settled body "
             + "sleeps in the physics engine and costs little until something touches it; raids with very many bodies use more "
             + "memory and physics time. Needs Corpses stay physical near you.");
-        CorpseLifetime = Config.Bind(c, "Corpse time limit (s)", 300f,
+        CorpseLifetime = Config.Bind(c, "Corpse time limit (s)", 120f,
             new ConfigDescription("This long after a death the corpse is frozen for good and costs no more physics (still lootable). Also applies with "
             + "\"Never freeze corpses\" on. Helps in raids with very many bodies. 0 = no limit.", new AcceptableValueRange<float>(0f, 1800f)));
         // 2026-11-05 (Discord: floppy necks, knees bending the wrong way when bodies are kicked around; see JointGuard)
