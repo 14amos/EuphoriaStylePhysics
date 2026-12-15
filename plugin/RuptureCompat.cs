@@ -25,9 +25,10 @@ namespace EuphoriaStylePhysics
         {
             if (!Chainloader.PluginInfos.TryGetValue(Guid, out var info) || info.Instance == null) return;
             _present = true;
-            _leaveToRupture = ours.Bind("Compatibility", "Leave corpses to Rupture", true,
-                "With Rupture's \"Localized Ragdoll Physics\" on, Rupture simulates every corpse itself. Leave this on: when both mods " +
-                "move a corpse, its limbs can stretch apart. Off only for testing.");
+            // 2026-12-15 (user: "i want our ragdolls to still happen if rupture is installed"; 0.21.1 had no Rupture check): off by default
+            _leaveToRupture = ours.Bind("Compatibility", "Leave corpses to Rupture", false,
+                "Off: our dying motion and corpse physics run with Rupture installed too. With Rupture's \"Localized Ragdoll Physics\" on, " +
+                "both mods move the same corpse and its limbs can stretch apart; if you see that, turn this on (Rupture then handles corpses).");
             try { info.Instance.Config.TryGetEntry("Ragdolls | Performance", "Localized Ragdoll Physics", out _ruptureLocalized); }
             catch { _ruptureLocalized = null; }   // other Rupture version: assume it owns corpses (the safe side)
             Plugin.Log.LogInfo($"[EuphoriaStylePhysics] Rupture {info.Metadata.Version} found: " + (OwnsCorpses
