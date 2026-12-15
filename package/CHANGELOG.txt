@@ -39,4 +39,6 @@ RUPTURE
     knockdown on living bots stay on. Setting: [Compatibility] "Leave corpses to Rupture" (on).
 
 SETTINGS
+  - New defaults (Euphoria V2 preset): JJ's settings. Knockdowns are off; turn them on in F12 under 4. Knockdowns.
+    An install already on Euphoria V2 gets these values once.
   - Motion clip settings, the old "fix" switches and most chance settings are no longer shown.

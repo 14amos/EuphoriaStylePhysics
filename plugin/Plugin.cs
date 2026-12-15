@@ -720,7 +720,133 @@ public sealed class Plugin : BaseUnityPlugin
     // Euphoria v2 (the former V3, revision 201): the V1 values (its death types were tuned on them), then a firmer hold-up (0.7: the
     // push and the steps need something to push against; V1 0.4) and a light flinch. Its behaviours are in DeathMotion.V2.cs, Grip,
     // Balance and Flinch (Zeta). 202 (2026-11-08): flinch 0.1; also moves a saved V3 or old V2 (102) onto these values.
-    private const int V2Revision = 203;
+    // 2026-12-14, revision 204 (user: "this is jjs config, make it the default"; people like JJ's ragdolls in his clips): the release
+    // defaults are JJ's settings on test18, written over the values above once (an install already on V2 gets them once too).
+    private const int V2Revision = 204;
+    private static readonly (string Section, string Key, string Value)[] JJSettings =
+    {
+        ("1. General", "Euphoria v2 strength", "1"),
+        ("1. General", "Euphoria v2: toughness", "1"),
+        ("1. General", "Euphoria v2: grit", "1"),
+        ("1. General", "Euphoria v2: physical deaths share", "0"),
+        ("1. General", "Euphoria v2: deaths the v1 way share", "0"),
+        ("1. General", "Euphoria v2: life on the ground", "true"),
+        ("1. General", "Euphoria v2: bump into and grab people", "true"),
+        ("1. General", "Euphoria v2: grab railings and edges", "true"),
+        ("1. General", "Euphoria v2: planted feet", "true"),
+        ("1. General", "Real-time ragdolls at low FPS", "true"),
+        ("1. General", "Feature switch: Dying with muscles", "true"),
+        ("1. General", "Feature switch: Hit flinch", "true"),
+        ("1. General", "Feature switch: Explosion flinch", "true"),
+        ("1. General", "Feature switch: Knockdowns", "false"),
+        ("1. General", "Feature switch: Corpses stay physical near you", "true"),
+        ("2. Dying", "Stumble frequency", "0.75"),
+        ("2. Dying", "Dying with muscles", "true"),
+        ("2. Dying", "Variety", "0.5"),
+        ("2. Dying", "Drop dead chance", "0"),
+        ("2. Dying", "Headshot: legs go at once", "0.25"),
+        ("2. Dying", "Headshot: lights out chance", "0.35"),
+        ("2. Dying", "Headshots drop instantly", "false"),
+        ("2. Dying", "Dying time min (s)", "0.6"),
+        ("2. Dying", "Dying time max (s)", "1.6"),
+        ("2. Dying", "Muscle strength", "1"),
+        ("2. Dying", "Limbs keep out of each other", "true"),
+        ("2. Dying", "Muscle maths v2 (test)", "true"),
+        ("2. Dying", "Hold-up strength", "1"),
+        ("2. Dying", "Stumble", "1.5"),
+        ("2. Dying", "Hand on the wound", "true"),
+        ("2. Dying", "Catch steps", "true"),
+        ("2. Dying", "Last twitches", "0.75"),
+        ("2. Dying", "No twitch chance", "0.85"),
+        ("2. Dying", "Drop weapon on death", "true"),
+        ("2. Dying", "Explosions use EFT ragdoll", "false"),
+        ("2. Dying", "Blast throw", "true"),
+        ("2. Dying", "Blast throw with RealTargets", "false"),
+        ("2. Dying", "Blast throw strength", "0.6"),
+        ("2. Dying", "Running deaths tumble", "true"),
+        ("2. Dying", "Arms out when falling", "true"),
+        ("2. Dying", "Hand on walls", "false"),
+        ("2. Dying", "Wall reach (m)", "1.4"),
+        ("2. Dying", "Most bodies dying at once", "10"),
+        ("2. Dying", "Dying max distance (m)", "150"),
+        ("2. Dying", "Rounds push dying bodies", "true"),
+        ("2. Dying", "Floor clips", "false"),
+        ("2. Dying", "Lying wounded chance", "0.5"),
+        ("2. Dying", "Lying wounded after blasts", "true"),
+        ("2. Dying", "Lying wounded after headshots", "false"),
+        ("2. Dying", "Knife deaths clutch", "true"),
+        ("2. Dying", "Head turns to the shooter", "true"),
+        ("2. Dying", "Reach toward the shooter", "true"),
+        ("2. Dying", "Rounds keep a dying body up", "true"),
+        ("2. Dying", "Round push strength", "1"),
+        ("3. Hit flinch", "Hit flinch", "true"),
+        ("3. Hit flinch", "Explosion flinch", "true"),
+        ("3. Hit flinch", "Flinch strength", "0.1"),
+        ("3. Hit flinch", "Flinch max distance (m)", "120"),
+        ("3. Hit flinch", "Leg hit: knee dips", "true"),
+        ("3. Hit flinch", "Head hit: head snaps", "true"),
+        ("3. Hit flinch", "Torso hit: head whiplash", "true"),
+        ("3. Hit flinch", "Gun moves with the flinch", "true"),
+        ("3. Hit flinch", "Head gear moves with the flinch", "true"),
+        ("3. Hit flinch", "Arm hit: arm jerks", "false"),
+        ("4. Knockdowns", "Knockdowns", "false"),
+        ("4. Knockdowns", "Variety", "0.5"),
+        ("4. Knockdowns", "Hit strength to go down", "80"),
+        ("4. Knockdowns", "Damage adds up over (s)", "3"),
+        ("4. Knockdowns", "Chance to go down", "0"),
+        ("4. Knockdowns", "Fights to stay up chance", "0.6"),
+        ("4. Knockdowns", "Downed bots stop deciding", "true"),
+        ("4. Knockdowns", "Get up on its own muscles", "true"),
+        ("4. Knockdowns", "Cooldown (s)", "8"),
+        ("4. Knockdowns", "Time on the ground min (s)", "1.5"),
+        ("4. Knockdowns", "Time on the ground max (s)", "30"),
+        ("4. Knockdowns", "Misfire chance", "0.4"),
+        ("4. Knockdowns", "Explosions knock down", "true"),
+        ("4. Knockdowns", "Explosion knockdown chance", "0.8"),
+        ("4. Knockdowns", "Voice lines when down", "true"),
+        ("4. Knockdowns", "Writhe while down", "true"),
+        ("4. Knockdowns", "Bad leg: stay down and fight", "false"),
+        ("4. Knockdowns", "Bad leg: pose", "Prone"),
+        ("4. Knockdowns", "Stay down chance", "0.7"),
+        ("4. Knockdowns", "Leg health to stay down", "0.35"),
+        ("4. Knockdowns", "Stay down min (s)", "10"),
+        ("4. Knockdowns", "Stay down max (s)", "25"),
+        ("4. Knockdowns", "Get up through prone", "true"),
+        ("4. Knockdowns", "Get up with motion clips", "false"),
+        ("4. Knockdowns", "Get-up clip speed", "2"),
+        ("4. Knockdowns", "Roll onto the front before getting up", "true"),
+        ("4. Knockdowns", "Hold still while getting up", "true"),
+        ("4. Knockdowns", "Getting up time (s)", "1.3"),
+        ("4. Knockdowns", "Get up: limbs carry the body (test)", "true"),
+        ("4. Knockdowns", "Dying: tries to get up chance", "0.35"),
+        ("4. Knockdowns", "Get-up speed", "1.5"),
+        ("4. Knockdowns", "Light hit: quick stumble under (damage)", "45"),
+        ("5. Corpses", "Corpses stay physical near you", "true"),
+        ("5. Corpses", "Corpses stay physical within (m)", "12"),
+        ("5. Corpses", "Most physical corpses at once", "10"),
+        ("5. Corpses", "Never freeze corpses", "false"),
+        ("5. Corpses", "Hands stay out of the body", "true"),
+        ("5. Corpses", "Knees never bend backward", "true"),
+        ("5. Corpses", "Neck bend limit (deg)", "50"),
+        ("5. Corpses", "Neck stiffness", "1"),
+        ("5. Corpses", "Walking pushes corpses", "true"),
+        ("5. Corpses", "Walk push strength", "0.75"),
+        ("5. Corpses", "Smooth body collisions", "true"),
+        ("5. Corpses", "Search bodies lying on stairs", "true"),
+    };
+
+    private static void ApplyJJ()
+    {
+        int n = 0, missing = 0;
+        foreach (var (section, key, value) in JJSettings)
+        {
+            var def = new ConfigDefinition(section, key);
+            if (!_cfg.ContainsKey(def)) { missing++; continue; }
+            try { _cfg[def].SetSerializedValue(value); n++; }
+            catch (Exception e) { missing++; Log.LogWarning($"[EuphoriaStylePhysics] default {section} / {key} not set: {e.Message}"); }
+        }
+        Log.LogInfo($"[EuphoriaStylePhysics] JJ's settings written as the defaults ({n} set{(missing > 0 ? $", {missing} not found" : "")})");
+    }
     private static void ApplyEuphoriaV2(string why)
     {
         ApplyEuphoric(why + ", as the base of Euphoria v2");
@@ -750,6 +876,7 @@ public sealed class Plugin : BaseUnityPlugin
         StumbleScale.Value = 1f;
         WallBrace.Value = false;   // 2026-11-10: a V1 behaviour, replaced by the grab (also off in code under v2: DeathMotion.LookForWall)
         BadLegPose.Value = LegPose.Prone;   // 2026-11-08: fights with its own AI (the physics sit rarely got upright enough to fire)
+        ApplyJJ();
         PresetApplied.Value = true;
         PresetRevision.Value = V2Revision;
         Log.LogInfo($"[EuphoriaStylePhysics] Euphoria v2 preset applied ({why}, revision {V2Revision}): the V1 values, then dying 1.0-2.3 s, hold-up 0.7, flinch 0.1, v2 strength 1, grab and planted feet on");
