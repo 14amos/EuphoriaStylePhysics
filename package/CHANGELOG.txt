@@ -12,7 +12,7 @@ NEW
   - Damage adds up over a few seconds for a knockdown ("Damage adds up over").
   - Time on the ground can be set up to 60 / 120 s. "Stay down with a bad leg" is removed.
   - "Corpse time limit (s)" (5. Corpses, 120): this long after a death the corpse is frozen for good and costs no
-    more physics. It can still be looted. Also applies with "Never freeze corpses" on. 0 = no limit.
+    more physics. It can still be looted. Also applies with "Never freeze corpses" on. 0 = no limit. Thanks to Neckro16.
 
 BETTER
   - Steps while stumbling: knee lifts, no more both feet planted.
@@ -41,4 +41,3 @@ RUPTURE
 SETTINGS
   - New defaults (Euphoria V2 preset): JJ's settings. Knockdowns are off; turn them on in F12 under 4. Knockdowns.
     An install already on Euphoria V2 gets these values once.
-  - Motion clip settings, the old "fix" switches and most chance settings are no longer shown.
